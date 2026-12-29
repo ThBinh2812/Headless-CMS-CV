@@ -1,0 +1,20 @@
+{
+  "name": "headless-cms-cv-v2",
+  "version": "2.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@cv-cms/shared",
+    "dev:api": "npm run start:dev --workspace=@cv-cms/api",
+    "dev:web": "npm run dev --workspace=@cv-cms/web",
+    "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev:api\" \"npm run dev:web\"",
+    "build": "npm run build:shared && npm run build --workspace=@cv-cms/api && npm run build --workspace=@cv-cms/web",
+    "test:api": "npm run test --workspace=@cv-cms/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

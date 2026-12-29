@@ -1,0 +1,120 @@
+import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Request, Response } from 'express';
+import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AgentService } from './agent.service';
+
+@ApiTags('AI Agent (JD-to-CV & Co-pilot)')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller('agent')
+export class AgentController {
+  constructor(private readonly agentService: AgentService) {}
+
+  @Get('status')
+  status() {
+    return this.agentService.getAgentStatus();
+  }
+
+  @Post('sync-github-repo')
+  syncGithubRepo(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: { owner?: string; repo?: string; repoUrl?: string; username?: string },
+  ) {
+    return this.agentService.syncGithubRepoToProfile(user.userId, body);
+  }
+
+  @Post('generate-cv')
+  generateCv(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body()
+    body: {
+      jobTitle?: string;
+      company?: string;
+      jdText: string;
+      templateSlug?: string;
+      language?: 'vi' | 'en';
+      githubRepos?: Array<{ owner: string; repo: string }>;
+      additionalNotes?: string;
+    },
+    @Req() req: Request,
+  ) {
+    const abortController = new AbortController();
+    req.on('close', () => {
+      if (!req.complete) abortController.abort();
+    });
+    return this.agentService.generateCvFromJd(user.userId, body, undefined, abortController.signal);
+  }
+
+  @Post('generate-cv/stream')
+  async generateCvStream(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body()
+    body: {
+      jobTitle?: string;
+      company?: string;
+      jdText: string;
+      templateSlug?: string;
+      language?: 'vi' | 'en';
+      githubRepos?: Array<{ owner: string; repo: string }>;
+      additionalNotes?: string;
+    },
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    req.on('close', () => abortController.abort());
+
+    const writeEvent = (event: string, data: any) => {
+      if (res.writableEnded || abortController.signal.aborted) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const result = await this.agentService.generateCvFromJd(
+        user.userId,
+        body,
+        (progress) => {
+          writeEvent('progress', progress);
+        },
+        abortController.signal,
+      );
+      writeEvent('result', result);
+    } catch (err) {
+      if (!abortController.signal.aborted) {
+        writeEvent('error', { message: (err as Error).message });
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  }
+
+  @Post('cvs/:cvId/copilot')
+  copilotEdit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('cvId') cvId: string,
+    @Body() body: { instruction: string; selectedNodeId?: string; autoApply?: boolean },
+    @Req() req: Request,
+  ) {
+    const abortController = new AbortController();
+    req.on('close', () => {
+      if (!resFinished(req)) abortController.abort();
+    });
+    return this.agentService.copilotEditCanvas(
+      user.userId,
+      cvId,
+      body,
+      abortController.signal,
+    );
+  }
+}
+
+function resFinished(req: Request): boolean {
+  return Boolean((req as any).res?.writableEnded);
+}
