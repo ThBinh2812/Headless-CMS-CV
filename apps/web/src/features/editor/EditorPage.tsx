@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  Check,
   Download,
   FilePlus2,
   Grid,
@@ -11,6 +12,7 @@ import {
   PanelRightOpen,
   Redo2,
   RotateCcw,
+  Save,
   Share2,
   Trash2,
   Undo2,
@@ -40,10 +42,12 @@ export const EditorPage: React.FC = () => {
     zoom,
     showGrid,
     dirty,
+    saving,
+    saveError,
     past,
     future,
     loadDocument,
-    markClean,
+    saveDocument,
     undo,
     redo,
     setZoom,
@@ -60,8 +64,6 @@ export const EditorPage: React.FC = () => {
   } = useCanvasStore();
 
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions] = useState<any[]>([]);
   const [showShareModal, setShowShareModal] = useState(false);
@@ -84,27 +86,7 @@ export const EditorPage: React.FC = () => {
   }, [id, loadDocument, navigate]);
 
   const handleSave = async (commitMessage?: string) => {
-    if (!doc || saving) return;
-    setSaving(true);
-    try {
-      const { data } = await api.patch(`/cvs/${doc._id}`, {
-        title: doc.title,
-        visibility: doc.visibility,
-        hideSensitiveOnPublic: doc.hideSensitiveOnPublic,
-        theme: doc.theme,
-        dataStore: doc.dataStore,
-        pages: doc.pages,
-        nodes: doc.nodes,
-        commitMessage,
-      });
-      markClean(data.version);
-      setStatusMsg('Đã lưu');
-      setTimeout(() => setStatusMsg(''), 2000);
-    } catch (err: any) {
-      setStatusMsg(`Lỗi: ${err?.response?.data?.message || err.message}`);
-    } finally {
-      setSaving(false);
-    }
+    await saveDocument(commitMessage);
   };
 
   useEffect(() => {
@@ -214,8 +196,30 @@ export const EditorPage: React.FC = () => {
               className="col-start-1 row-start-1 w-full rounded border border-transparent bg-transparent px-2.5 py-1 text-xs font-medium text-white hover:border-white/20 focus:border-[#2563EB] focus:bg-[#0D1328] focus:outline-none"
             />
           </div>
-          {dirty && <span className="text-[11px] text-[#93C5FD]">Chưa lưu</span>}
-          {statusMsg && <span className="text-[11px] text-[#86EFAC]">{statusMsg}</span>}
+          {saving ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#60A5FA]/35 bg-[#2563EB]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#BFDBFE]">
+              <Loader2 size={10} className="animate-spin" />
+              Đang lưu
+            </span>
+          ) : saveError ? (
+            <span
+              title={saveError}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#F87171]/40 bg-[#DC2626]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#FECACA]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#F87171]" />
+              Lỗi lưu
+            </span>
+          ) : dirty ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FBBF24]/40 bg-[#F59E0B]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#FDE68A]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#FBBF24]" />
+              Chưa lưu
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#34D399]/35 bg-[#10B981]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#6EE7B7]">
+              <Check size={11} />
+              Đã lưu
+            </span>
+          )}
         </div>
 
         {/* Center Canvas Controls */}
@@ -287,10 +291,32 @@ export const EditorPage: React.FC = () => {
           </button>
           <button
             onClick={() => handleSave()}
-            disabled={saving}
-            className="rounded-md border border-white/20 bg-white/5 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/15 disabled:opacity-50"
+            disabled={saving || !dirty}
+            title={dirty ? 'Lưu thay đổi (Ctrl+S)' : 'Tất cả thay đổi đã được lưu'}
+            className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
+              saving
+                ? 'border-[#60A5FA]/40 bg-[#2563EB]/20 text-[#BFDBFE]'
+                : dirty
+                  ? 'border-[#60A5FA]/60 bg-[#2563EB]/25 text-white hover:bg-[#2563EB]/40'
+                  : 'border-[#34D399]/30 bg-[#10B981]/10 text-[#6EE7B7] opacity-90'
+            }`}
           >
-            {saving ? 'Đang lưu...' : 'Lưu'}
+            {saving ? (
+              <>
+                <Loader2 size={12} className="animate-spin" />
+                Đang lưu...
+              </>
+            ) : dirty ? (
+              <>
+                <Save size={12} />
+                Lưu
+              </>
+            ) : (
+              <>
+                <Check size={12} />
+                Đã lưu
+              </>
+            )}
           </button>
           <button
             onClick={() => setShowPdfModal(true)}

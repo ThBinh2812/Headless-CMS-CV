@@ -146,7 +146,7 @@ export type CvDocumentState = z.infer<typeof CvDocumentStateSchema>;
 export const MasterCollectionEntrySchema = z.object({
   id: z.string().min(1),
   tags: z.array(z.string()).default([]),
-  source: z.enum(['manual', 'github_mcp', 'import']).default('manual'),
+  source: z.enum(['manual', 'github_web', 'github_mcp', 'import']).default('manual'),
   sourceRef: z.string().optional(),
   fields: z.record(z.any()).default({}),
 });

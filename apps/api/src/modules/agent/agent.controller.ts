@@ -4,8 +4,9 @@ import { Request, Response } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AgentService } from './agent.service';
+import { CopilotEditDto, GenerateCvDto, SyncGithubRepoDto } from './dto/agent.dto';
 
-@ApiTags('AI Agent (JD-to-CV & Co-pilot)')
+@ApiTags('LangChain AI Agent (JD-to-CV & Canvas ReAct Agent)')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller('agent')
@@ -20,24 +21,25 @@ export class AgentController {
   @Post('sync-github-repo')
   syncGithubRepo(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { owner?: string; repo?: string; repoUrl?: string; username?: string },
+    @Body() body: SyncGithubRepoDto,
+    @Req() req: Request,
   ) {
-    return this.agentService.syncGithubRepoToProfile(user.userId, body);
+    const abortController = new AbortController();
+    req.on('close', () => {
+      if (!req.complete) abortController.abort();
+    });
+    return this.agentService.syncGithubRepoToProfile(
+      user.userId,
+      body,
+      undefined,
+      abortController.signal,
+    );
   }
 
   @Post('generate-cv')
   generateCv(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      jobTitle?: string;
-      company?: string;
-      jdText: string;
-      templateSlug?: string;
-      language?: 'vi' | 'en';
-      githubRepos?: Array<{ owner: string; repo: string }>;
-      additionalNotes?: string;
-    },
+    @Body() body: GenerateCvDto,
     @Req() req: Request,
   ) {
     const abortController = new AbortController();
@@ -50,16 +52,7 @@ export class AgentController {
   @Post('generate-cv/stream')
   async generateCvStream(
     @CurrentUser() user: AuthenticatedUser,
-    @Body()
-    body: {
-      jobTitle?: string;
-      company?: string;
-      jdText: string;
-      templateSlug?: string;
-      language?: 'vi' | 'en';
-      githubRepos?: Array<{ owner: string; repo: string }>;
-      additionalNotes?: string;
-    },
+    @Body() body: GenerateCvDto,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -80,9 +73,7 @@ export class AgentController {
       const result = await this.agentService.generateCvFromJd(
         user.userId,
         body,
-        (progress) => {
-          writeEvent('progress', progress);
-        },
+        (progress) => writeEvent('progress', progress),
         abortController.signal,
       );
       writeEvent('result', result);
@@ -99,19 +90,59 @@ export class AgentController {
   copilotEdit(
     @CurrentUser() user: AuthenticatedUser,
     @Param('cvId') cvId: string,
-    @Body() body: { instruction: string; selectedNodeId?: string; autoApply?: boolean },
+    @Body() body: CopilotEditDto,
     @Req() req: Request,
   ) {
     const abortController = new AbortController();
     req.on('close', () => {
       if (!resFinished(req)) abortController.abort();
     });
-    return this.agentService.copilotEditCanvas(
+    return this.agentService.runCanvasAgent(
       user.userId,
       cvId,
       body,
+      undefined,
       abortController.signal,
     );
+  }
+
+  @Post('cvs/:cvId/copilot/stream')
+  async copilotEditStream(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('cvId') cvId: string,
+    @Body() body: CopilotEditDto,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const abortController = new AbortController();
+    req.on('close', () => abortController.abort());
+
+    const writeEvent = (event: string, data: any) => {
+      if (res.writableEnded || abortController.signal.aborted) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    try {
+      const result = await this.agentService.runCanvasAgent(
+        user.userId,
+        cvId,
+        body,
+        (progress) => writeEvent('progress', progress),
+        abortController.signal,
+      );
+      writeEvent('result', result);
+    } catch (err) {
+      if (!abortController.signal.aborted) {
+        writeEvent('error', { message: (err as Error).message });
+      }
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
   }
 }
 

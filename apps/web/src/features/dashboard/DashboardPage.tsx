@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CheckCircle2, Copy, Loader2, Square, Trash2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Copy, Globe, Loader2, Square, Trash2 } from 'lucide-react';
 import { AgentProgressCard } from '../../components/AgentProgressCard';
 import { AppNavbar } from '../../components/AppNavbar';
 import { Modal } from '../../components/Modal';
@@ -9,6 +9,18 @@ import { confirmAction } from '../../stores/confirm.store';
 import { useToastStore } from '../../stores/toast.store';
 
 function TemplateWireframe({ slug }: { slug: string }) {
+  if (slug === 'blank-canvas') {
+    return (
+      <div className="flex h-36 w-full flex-col items-center justify-center rounded border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 text-center">
+        <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[#CBD5E1] bg-white text-sm font-semibold text-[#64748B]">
+          +
+        </div>
+        <div className="mt-2 text-[11px] font-semibold text-[#334155]">Trang A4 trống</div>
+        <div className="mt-0.5 text-[10px] text-[#94A3B8]">Tự kéo thả hoặc dùng Trợ lý AI</div>
+      </div>
+    );
+  }
+
   if (slug === 'modern-sidebar') {
     return (
       <div className="flex h-36 w-full overflow-hidden rounded border border-[#E2E8F0] bg-white p-2.5 shadow-xs">
@@ -113,6 +125,8 @@ export const DashboardPage: React.FC = () => {
   // JD-to-CV form
   const [jobTitle, setJobTitle] = useState('');
   const [company, setCompany] = useState('');
+  const [jdUrl, setJdUrl] = useState('');
+  const [fetchingJdUrl, setFetchingJdUrl] = useState(false);
   const [jdText, setJdText] = useState('');
   const [templateSlug, setTemplateSlug] = useState('modern-sidebar');
   const [language, setLanguage] = useState<'vi' | 'en'>('vi');
@@ -177,9 +191,36 @@ export const DashboardPage: React.FC = () => {
     fetchAll();
   };
 
+  const fetchJdFromLink = async () => {
+    const trimmed = jdUrl.trim();
+    if (!trimmed || fetchingJdUrl) return;
+    setFetchingJdUrl(true);
+    setWizardError('');
+    try {
+      const { data } = await api.post('/web-reader/fetch-url', { url: trimmed });
+      const merged = data.title ? `${data.title}\n\n${data.text}` : data.text || '';
+      setJdText(merged);
+      if (!jobTitle.trim() && data.title) {
+        setJobTitle(String(data.title).split(/[|\-–—]/)[0].trim().slice(0, 60));
+      }
+      showToast({
+        variant: 'success',
+        message: `Đã đọc nội dung JD từ đường dẫn (${data.charCount || merged.length} ký tự).`,
+      });
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err.message || 'Không thể đọc đường dẫn JD.';
+      setWizardError(msg);
+    } finally {
+      setFetchingJdUrl(false);
+    }
+  };
+
   const runAiGenerator = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!jdText.trim()) return;
+    if (!jdText.trim() && !jdUrl.trim()) {
+      setWizardError('Vui lòng nhập nội dung mô tả công việc (JD) hoặc dán đường dẫn trang tuyển dụng.');
+      return;
+    }
     if (generating && genAbortRef.current) {
       genAbortRef.current.abort();
       genAbortRef.current = null;
@@ -214,6 +255,7 @@ export const DashboardPage: React.FC = () => {
           jobTitle,
           company,
           jdText,
+          jdUrl: jdUrl.trim() || undefined,
           templateSlug,
           language,
           githubRepos,
@@ -407,7 +449,7 @@ export const DashboardPage: React.FC = () => {
               Thiết kế tối giản, tổ chức theo từng khối rõ ràng để kéo thả linh hoạt không bể bố cục.
             </p>
           </div>
-          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+          <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-4">
             {templates.map((tpl) => (
               <div
                 key={tpl.slug}
@@ -463,14 +505,42 @@ export const DashboardPage: React.FC = () => {
 
           <div>
             <label className="mb-1 block font-medium text-[#334155]">
-              Mô tả tuyển dụng (JD) *
+              Đọc JD từ đường dẫn trang tuyển dụng (tùy chọn)
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="url"
+                value={jdUrl}
+                onChange={(e) => setJdUrl(e.target.value)}
+                placeholder="https://..."
+                className="min-w-0 flex-1 rounded-md border border-[#CBD5E1] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={fetchingJdUrl || !jdUrl.trim()}
+                onClick={fetchJdFromLink}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] disabled:opacity-40"
+              >
+                {fetchingJdUrl ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Globe size={13} />
+                )}
+                <span>Đọc từ link</span>
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block font-medium text-[#334155]">
+              Mô tả tuyển dụng (JD) {!jdUrl.trim() ? '*' : ''}
             </label>
             <textarea
-              required
+              required={!jdUrl.trim()}
               rows={6}
               value={jdText}
               onChange={(e) => setJdText(e.target.value)}
-              placeholder="Dán nội dung mô tả công việc vào đây..."
+              placeholder="Dán nội dung mô tả công việc vào đây hoặc nhập link tuyển dụng ở trên..."
               className="w-full rounded-md border border-[#CBD5E1] p-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
             />
           </div>
@@ -496,11 +566,13 @@ export const DashboardPage: React.FC = () => {
                 onChange={(e) => setTemplateSlug(e.target.value)}
                 className="w-full rounded-md border border-[#CBD5E1] bg-white px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
               >
-                {templates.map((t) => (
-                  <option key={t.slug} value={t.slug}>
-                    {t.name}
-                  </option>
-                ))}
+                {templates
+                  .filter((t) => t.slug !== 'blank-canvas')
+                  .map((t) => (
+                    <option key={t.slug} value={t.slug}>
+                      {t.name}
+                    </option>
+                  ))}
               </select>
             </div>
             <div>

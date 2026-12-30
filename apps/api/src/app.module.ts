@@ -4,10 +4,10 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AgentModule } from './modules/agent/agent.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CvsModule } from './modules/cvs/cvs.module';
-import { McpModule } from './modules/mcp/mcp.module';
 import { PdfModule } from './modules/pdf/pdf.module';
 import { ProfilesModule } from './modules/profiles/profiles.module';
 import { TemplatesModule } from './modules/templates/templates.module';
+import { WebReaderModule } from './modules/web-reader/web-reader.module';
 
 @Controller('health')
 class HealthController {
@@ -33,7 +33,7 @@ class HealthController {
     ProfilesModule,
     TemplatesModule,
     CvsModule,
-    McpModule,
+    WebReaderModule,
     AgentModule,
     PdfModule,
   ],

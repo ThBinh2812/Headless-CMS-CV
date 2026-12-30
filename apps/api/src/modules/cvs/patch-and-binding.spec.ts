@@ -207,4 +207,30 @@ describe('Shared CMS Engine — Flat Node Patches, Drag Policy & Token-Efficient
     expect(reparented.nodes['col_sidebar'].childrenIds).toContain('sec_education');
     expect(reparented.nodes['col_main'].childrenIds).not.toContain('sec_education');
   });
+
+  it('detects empty canvas in buildLayoutOutline and rebuilds cleanly via apply_layout_blueprint & add_block_preset', () => {
+    const emptyDoc: CvDocumentState = {
+      ...JSON.parse(JSON.stringify(sampleDoc)),
+      pages: [{ id: 'page_1', name: 'Trang 1', background: '#FFFFFF', rootNodeIds: [] }],
+      nodes: {},
+    };
+
+    const emptyOutline = buildLayoutOutline(emptyDoc);
+    expect(emptyOutline.isEmptyCanvas).toBe(true);
+    expect(emptyOutline.nodeCount).toBe(0);
+
+    const rebuilt = applyPatchOperations(emptyDoc, [
+      { op: 'apply_layout_blueprint', blueprint: 'two-column-sidebar' },
+      { op: 'update_data_store', path: 'basics.headline', value: 'Full-Stack Developer' },
+      { op: 'update_data_store', path: '_sampleCollections', value: ['experiences', 'projects'] },
+      { op: 'add_block_preset', presetId: 'sec-bullets', targetParentId: 'col_main' },
+    ]);
+
+    const rebuiltOutline = buildLayoutOutline(rebuilt);
+    expect(rebuiltOutline.isEmptyCanvas).toBe(false);
+    expect(rebuiltOutline.nodeCount).toBeGreaterThan(10);
+    expect(rebuilt.dataStore.basics.headline).toBe('Full-Stack Developer');
+    expect(rebuilt.dataStore._sampleCollections).toEqual(['experiences', 'projects']);
+    expect(validateLayoutSanity(rebuilt).valid).toBe(true);
+  });
 });

@@ -16,6 +16,7 @@ import {
 } from '@cv-cms/shared';
 import { produce } from 'immer';
 import { create } from 'zustand';
+import { api } from '../lib/api';
 
 export interface LoadedCvDocument extends CvDocumentState {
   _id: string;
@@ -65,6 +66,8 @@ interface CanvasStore {
   zoom: number;
   showGrid: boolean;
   dirty: boolean;
+  saving: boolean;
+  saveError: string | null;
   past: LoadedCvDocument[];
   future: LoadedCvDocument[];
   flowDrag: FlowDragState | null;
@@ -82,6 +85,10 @@ interface CanvasStore {
   setZoom: (zoom: number) => void;
   toggleGrid: () => void;
   markClean: (updatedVersion?: number) => void;
+  syncSavedMeta: (version: number, title?: string) => void;
+  saveDocument: (
+    commitMessage?: string,
+  ) => Promise<{ ok: boolean; version?: number; error?: string }>;
   setFlowDrag: (state: FlowDragState | null) => void;
 
   commitHistory: () => void;
@@ -316,6 +323,8 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
   zoom: 0.85,
   showGrid: false,
   dirty: false,
+  saving: false,
+  saveError: null,
   past: [],
   future: [],
   flowDrag: null,
@@ -328,6 +337,8 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       activePageId: doc.pages?.[0]?.id || 'page_1',
       addBlockOpen: false,
       dirty: false,
+      saving: false,
+      saveError: null,
       past: [],
       future: [],
       flowDrag: null,
@@ -373,8 +384,51 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
   markClean: (updatedVersion) =>
     set((s) => ({
       dirty: false,
+      saveError: null,
       doc: s.doc && updatedVersion !== undefined ? { ...s.doc, version: updatedVersion } : s.doc,
     })),
+
+  syncSavedMeta: (version, title) =>
+    set((s) => ({
+      dirty: false,
+      saveError: null,
+      doc: s.doc
+        ? {
+            ...s.doc,
+            version,
+            title: title !== undefined ? title : s.doc.title,
+          }
+        : s.doc,
+    })),
+
+  saveDocument: async (commitMessage) => {
+    const { doc, saving } = get();
+    if (!doc || saving) return { ok: false };
+    set({ saving: true, saveError: null });
+    try {
+      const { data } = await api.patch(`/cvs/${doc._id}`, {
+        title: doc.title,
+        visibility: doc.visibility,
+        hideSensitiveOnPublic: doc.hideSensitiveOnPublic,
+        theme: doc.theme,
+        dataStore: doc.dataStore,
+        pages: doc.pages,
+        nodes: doc.nodes,
+        commitMessage,
+      });
+      set((s) => ({
+        saving: false,
+        dirty: false,
+        saveError: null,
+        doc: s.doc ? { ...s.doc, version: data.version } : s.doc,
+      }));
+      return { ok: true, version: data.version };
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || 'Không thể lưu CV';
+      set({ saving: false, saveError: msg });
+      return { ok: false, error: msg };
+    }
+  },
 
   commitHistory: () => {
     const { doc, past } = get();
@@ -1210,7 +1264,7 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     let wholeLayoutChanged = false;
 
     for (const op of ops) {
-      if (op.op === 'apply_layout_blueprint') {
+      if (op.op === 'apply_layout_blueprint' || op.op === 'add_block_preset') {
         wholeLayoutChanged = true;
       } else if (op.op === 'add_node') {
         highlightedNodes.add(op.node.id);

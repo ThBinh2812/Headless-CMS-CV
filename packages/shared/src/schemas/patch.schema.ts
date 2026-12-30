@@ -1,6 +1,20 @@
 import { z } from 'zod';
+import { BlockPresetId, instantiateBlockPreset } from '../templates/block-presets';
 import { BUILT_IN_TEMPLATES } from '../templates/built-in-templates';
 import { CanvasNode, CanvasNodeSchema, CanvasPageSchema, CvDocumentState } from './canvas.schema';
+
+export const BlockPresetIdSchema = z.enum([
+  'cols-50-50',
+  'cols-35-65',
+  'cols-33-33-33',
+  'section-empty',
+  'sec-text',
+  'sec-bullets',
+  'sec-skills',
+  'sec-experiences',
+  'sec-projects',
+  'sec-educations',
+]);
 
 export const LayoutBlueprintSchema = z.enum([
   'two-column-sidebar',
@@ -26,6 +40,13 @@ export const PatchOperationSchema = z.discriminatedUnion('op', [
     op: z.literal('reparent_node'),
     nodeId: z.string(),
     targetParentId: z.string().nullable(),
+    targetPageId: z.string().optional(),
+    index: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    op: z.literal('add_block_preset'),
+    presetId: BlockPresetIdSchema,
+    targetParentId: z.string().nullable().default(null),
     targetPageId: z.string().optional(),
     index: z.number().int().min(0).optional(),
   }),
@@ -272,6 +293,41 @@ export function applyPatchOperations(
               ? Math.max(0, Math.min(operation.index, targetPage.rootNodeIds.length))
               : targetPage.rootNodeIds.length;
           targetPage.rootNodeIds.splice(idx, 0, moving.id);
+        }
+        break;
+      }
+
+      case 'add_block_preset': {
+        const parentNode = operation.targetParentId ? next.nodes[operation.targetParentId] : null;
+        const targetPage =
+          (parentNode && next.pages.find((p) => p.id === parentNode.pageId)) ||
+          next.pages.find((p) => p.id === operation.targetPageId) ||
+          next.pages[0];
+        if (!targetPage) break;
+
+        const containerWidth = parentNode ? Math.max(180, parentNode.frame.width - 16) : 698;
+        const { rootNodeId, nodes: generated } = instantiateBlockPreset(
+          operation.presetId as BlockPresetId,
+          targetPage.id,
+          parentNode ? parentNode.id : null,
+          containerWidth,
+        );
+
+        for (const n of generated) {
+          next.nodes[n.id] = n;
+        }
+        if (parentNode) {
+          const idx =
+            typeof operation.index === 'number'
+              ? Math.max(0, Math.min(operation.index, parentNode.childrenIds.length))
+              : parentNode.childrenIds.length;
+          parentNode.childrenIds.splice(idx, 0, rootNodeId);
+        } else {
+          const idx =
+            typeof operation.index === 'number'
+              ? Math.max(0, Math.min(operation.index, targetPage.rootNodeIds.length))
+              : targetPage.rootNodeIds.length;
+          targetPage.rootNodeIds.splice(idx, 0, rootNodeId);
         }
         break;
       }

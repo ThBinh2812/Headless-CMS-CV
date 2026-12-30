@@ -45,7 +45,7 @@ export const REPEATER_SOURCE_META: Record<
     repeaterName: 'Danh sách Dự án',
     sectionName: 'Mục Dự án nổi bật',
     sectionHeading: 'DỰ ÁN NỔI BẬT',
-    emptyText: 'Chưa có dự án — bấm Chỉnh sửa danh sách hoặc đồng bộ từ GitHub MCP',
+    emptyText: 'Chưa có dự án — bấm Chỉnh sửa danh sách hoặc đồng bộ từ GitHub',
     sampleIds: ['proj-1', 'proj_1'],
   },
   educations: {

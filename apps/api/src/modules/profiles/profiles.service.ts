@@ -39,7 +39,7 @@ export class ProfilesService {
       },
       collections: [
         { key: 'experiences', label: 'Kinh nghiệm làm việc', entries: [] },
-        { key: 'projects', label: 'Dự án (Manual / GitHub MCP)', entries: [] },
+        { key: 'projects', label: 'Dự án', entries: [] },
         { key: 'educations', label: 'Học vấn', entries: [] },
         { key: 'skills', label: 'Kỹ năng', entries: [] },
         { key: 'languages', label: 'Ngôn ngữ', entries: [] },
@@ -71,7 +71,7 @@ export class ProfilesService {
     entry: {
       id?: string;
       tags?: string[];
-      source?: 'manual' | 'github_mcp' | 'import';
+      source?: 'manual' | 'github_web' | 'github_mcp' | 'import';
       sourceRef?: string;
       fields: Record<string, any>;
     },

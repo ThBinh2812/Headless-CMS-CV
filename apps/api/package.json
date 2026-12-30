@@ -12,7 +12,9 @@
   },
   "dependencies": {
     "@cv-cms/shared": "*",
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@langchain/core": "^0.3.80",
+    "@langchain/langgraph": "^0.4.10",
+    "@langchain/openai": "^0.6.17",
     "@nestjs/common": "^11.0.12",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.0.12",
@@ -32,7 +34,8 @@
     "playwright": "^1.51.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "zod-to-json-schema": "^3.25.2"
   },
   "devDependencies": {
     "@nestjs/cli": "^11.0.5",
@@ -49,7 +52,11 @@
     "typescript": "^5.7.3"
   },
   "jest": {
-    "moduleFileExtensions": ["js", "json", "ts"],
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "ts"
+    ],
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {

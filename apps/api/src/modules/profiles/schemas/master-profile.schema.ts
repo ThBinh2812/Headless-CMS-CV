@@ -18,7 +18,7 @@ export class MasterProfile {
     entries: Array<{
       id: string;
       tags: string[];
-      source: 'manual' | 'github_mcp' | 'import';
+      source: 'manual' | 'github_web' | 'github_mcp' | 'import';
       sourceRef?: string;
       fields: Record<string, any>;
     }>;

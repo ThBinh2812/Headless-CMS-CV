@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { REPEATER_SOURCE_META, RepeaterDataSource } from '@cv-cms/shared';
 import {
-  CheckCircle2,
   ExternalLink,
   FolderGit2,
   GitBranch,
@@ -30,7 +29,7 @@ interface EditingEntryState {
   source: RepeaterDataSource;
   entryId?: string;
   sourceRef?: string;
-  entrySource?: 'manual' | 'github_mcp' | 'import';
+  entrySource?: 'manual' | 'github_web' | 'github_mcp' | 'import';
   fields: Record<string, any>;
 }
 
@@ -40,19 +39,18 @@ export const VaultPage: React.FC = () => {
 
   const [tab, setTab] = useState<'basics' | 'career' | 'projects'>('basics');
   const [profile, setProfile] = useState<any>(null);
-  const [mcpStatus, setMcpStatus] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  // GitHub MCP Projects tab state (zero PAT input — uses server .env token)
+  // GitHub Projects tab state (Playwright public reader)
   const [ghUsername, setGhUsername] = useState(user?.githubUsername || '');
   const [repoInput, setRepoInput] = useState('');
   const [syncingRepo, setSyncingRepo] = useState(false);
   const [reposList, setReposList] = useState<any[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
-  const [lastMcpReport, setLastMcpReport] = useState<{
+  const [lastSyncReport, setLastSyncReport] = useState<{
     repo: string;
-    tools: string[];
+    steps: string[];
     contributorCommits: number;
     totalCommits: number;
   } | null>(null);
@@ -64,11 +62,10 @@ export const VaultPage: React.FC = () => {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [pRes, mRes] = await Promise.all([api.get('/profile'), api.get('/mcp/github/status')]);
+      const pRes = await api.get('/profile');
       setProfile(pRes.data);
-      setMcpStatus(mRes.data);
       const detectedUsername =
-        mRes.data?.configuredUsername ||
+        user?.githubUsername ||
         String(pRes.data?.basics?.github || '')
           .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
           .split('/')[0] ||
@@ -206,7 +203,7 @@ export const VaultPage: React.FC = () => {
     showToast({ variant: 'success', message: 'Đã xóa mục khỏi Hồ sơ gốc.' });
   };
 
-  const fetchGithubReposViaMcp = async () => {
+  const fetchGithubRepos = async () => {
     const cleanUser = ghUsername.trim().replace(/^@/, '');
     if (!cleanUser) {
       showToast({
@@ -221,7 +218,7 @@ export const VaultPage: React.FC = () => {
         .patch('/auth/github-settings', { username: cleanUser })
         .then((res) => setUser(res.data))
         .catch(() => { });
-      const { data } = await api.get('/mcp/github/repos', { params: { username: cleanUser } });
+      const { data } = await api.get('/web-reader/github/repos', { params: { username: cleanUser } });
       const list = Array.isArray(data) ? data : [];
       setReposList(list);
       if (list.length === 0) {
@@ -233,20 +230,20 @@ export const VaultPage: React.FC = () => {
     } catch (err: any) {
       showToast({
         variant: 'error',
-        message: `Lỗi GitHub MCP: ${err?.response?.data?.message || err.message}`,
+        message: `Không thể tải repo từ GitHub: ${err?.response?.data?.message || err.message}`,
       });
     } finally {
       setLoadingRepos(false);
     }
   };
 
-  const syncRepoViaMcp = async (repoUrlOrSlug: string) => {
+  const syncRepoViaPlaywright = async (repoUrlOrSlug: string) => {
     const raw = repoUrlOrSlug.trim();
     if (!raw) return;
 
     const cleanUser = ghUsername.trim().replace(/^@/, '');
     setSyncingRepo(true);
-    setLastMcpReport(null);
+    setLastSyncReport(null);
     try {
       if (cleanUser) {
         await api
@@ -260,9 +257,9 @@ export const VaultPage: React.FC = () => {
         username: cleanUser || undefined,
       });
 
-      setLastMcpReport({
+      setLastSyncReport({
         repo: `${data.report?.owner}/${data.report?.repo}`,
-        tools: data.report?.toolCallsExecuted || [],
+        steps: data.report?.stepsExecuted || [],
         contributorCommits: data.report?.contributorCommits?.length || 0,
         totalCommits: data.report?.recentCommits?.length || 0,
       });
@@ -327,7 +324,7 @@ export const VaultPage: React.FC = () => {
               id: 'career',
               label: `Kinh nghiệm & Học vấn (${experiences.length + educations.length})`,
             },
-            { id: 'projects', label: `Dự án & GitHub MCP (${projects.length})` },
+            { id: 'projects', label: `Dự án & GitHub (${projects.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -644,7 +641,7 @@ export const VaultPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={loadingRepos || !ghUsername.trim()}
-                      onClick={fetchGithubReposViaMcp}
+                      onClick={fetchGithubRepos}
                       title="Tải danh sách public repo của username này"
                       className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-40"
                     >
@@ -669,7 +666,7 @@ export const VaultPage: React.FC = () => {
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && repoInput.trim() && !syncingRepo) {
                           e.preventDefault();
-                          syncRepoViaMcp(repoInput);
+                          syncRepoViaPlaywright(repoInput);
                         }
                       }}
                       placeholder="https://github.com/username/ten-du-an"
@@ -678,7 +675,7 @@ export const VaultPage: React.FC = () => {
                     <button
                       type="button"
                       disabled={syncingRepo || !repoInput.trim()}
-                      onClick={() => syncRepoViaMcp(repoInput)}
+                      onClick={() => syncRepoViaPlaywright(repoInput)}
                       className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-[#2563EB] px-4 font-semibold text-white transition hover:bg-[#1D4ED8] disabled:opacity-40"
                     >
                       {syncingRepo ? (
@@ -697,23 +694,23 @@ export const VaultPage: React.FC = () => {
                 label="Đang phân tích mã nguồn & lịch sử đóng góp từ GitHub..."
               />
 
-              {lastMcpReport && !syncingRepo && (
+              {lastSyncReport && !syncingRepo && (
                 <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-[11px] text-[#1E3A8A]">
                   <div className="font-semibold">
-                    Đã phân tích xong <span className="font-mono">{lastMcpReport.repo}</span>
-                    {lastMcpReport.contributorCommits > 0
-                      ? ` · Đã lọc ${lastMcpReport.contributorCommits} commit đóng góp của bạn`
-                      : lastMcpReport.totalCommits > 0
-                        ? ` · Đã đọc ${lastMcpReport.totalCommits} commit gần nhất`
+                    Đã phân tích xong <span className="font-mono">{lastSyncReport.repo}</span>
+                    {lastSyncReport.contributorCommits > 0
+                      ? ` · Đã lọc ${lastSyncReport.contributorCommits} commit đóng góp của bạn`
+                      : lastSyncReport.totalCommits > 0
+                        ? ` · Đã đọc ${lastSyncReport.totalCommits} commit gần nhất`
                         : ''}
                   </div>
-                  {lastMcpReport.tools.length > 0 && (
+                  {lastSyncReport.steps.length > 0 && (
                     <details className="mt-1.5">
                       <summary className="cursor-pointer text-[10.5px] font-medium text-[#1D4ED8] hover:underline">
-                        Xem chi tiết {lastMcpReport.tools.length} bước kiểm tra mã nguồn
+                        Xem chi tiết {lastSyncReport.steps.length} bước đọc mã nguồn
                       </summary>
                       <div className="mt-1.5 flex flex-wrap gap-1">
-                        {lastMcpReport.tools.map((t, i) => (
+                        {lastSyncReport.steps.map((t, i) => (
                           <span
                             key={i}
                             className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-[#1D4ED8]"
@@ -749,7 +746,7 @@ export const VaultPage: React.FC = () => {
                         <button
                           type="button"
                           disabled={syncingRepo}
-                          onClick={() => syncRepoViaMcp(r.fullName)}
+                          onClick={() => syncRepoViaPlaywright(r.fullName)}
                           className="shrink-0 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] disabled:opacity-40"
                         >
                           Phân tích & Lưu
@@ -846,9 +843,9 @@ export const VaultPage: React.FC = () => {
                       </div>
 
                       <div className="mt-3 flex items-center justify-between border-t border-[#E2E8F0] pt-2.5 text-[10.5px]">
-                        {entry.source === 'github_mcp' ? (
+                        {entry.source === 'github_web' || entry.source === 'github_mcp' ? (
                           <span className="inline-flex items-center gap-1 rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[#1D4ED8]">
-                            <GitBranch size={10} /> GitHub MCP
+                            <GitBranch size={10} /> GitHub
                           </span>
                         ) : (
                           <span className="text-[#94A3B8]">Nhập thủ công</span>

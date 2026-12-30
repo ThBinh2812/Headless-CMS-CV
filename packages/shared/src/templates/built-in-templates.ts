@@ -1697,4 +1697,66 @@ export const BUILT_IN_TEMPLATES: BuiltInTemplate[] = [
       },
     },
   },
+  {
+    slug: 'blank-canvas',
+    name: 'Trang trống (Tự thiết kế / AI)',
+    category: 'modern',
+    description:
+      'Trang A4 trắng hoàn toàn để tự thêm khối kéo thả theo ý muốn hoặc yêu cầu Trợ lý AI dựng mới toàn bộ CV.',
+    previewAccent: '#64748B',
+    document: {
+      visibility: 'private',
+      hideSensitiveOnPublic: true,
+      templateSlug: 'blank-canvas',
+      theme: {
+        pageSize: 'A4',
+        tokens: {
+          colors: {
+            primary: '#0F172A',
+            accent: '#2563EB',
+            surface: '#FFFFFF',
+            mutedSurface: '#F8FAFC',
+            text: '#1E293B',
+            textMuted: '#64748B',
+            onPrimary: '#F8FAFC',
+            border: '#E2E8F0',
+          },
+          fonts: {
+            heading: 'Inter, system-ui, sans-serif',
+            body: 'Inter, system-ui, sans-serif',
+          },
+          spacing: { none: 0, xs: 4, sm: 8, md: 14, lg: 20, xl: 28 },
+          radii: { none: 0, sm: 4, md: 8, lg: 14, full: 9999 },
+        },
+      },
+      dataStore: {
+        basics: {
+          fullName: '',
+          headline: '',
+          summary: '',
+          avatarUrl: '',
+          location: '',
+          email: { value: '', sensitive: true, maskMode: 'partial' },
+          phone: { value: '', sensitive: true, maskMode: 'hide' },
+          github: '',
+          linkedin: '',
+          website: '',
+        },
+        skills: [],
+        languages: [],
+        experiences: [],
+        projects: [],
+        educations: [],
+      },
+      pages: [
+        {
+          id: 'page_1',
+          name: 'Trang 1',
+          background: '#FFFFFF',
+          rootNodeIds: [],
+        },
+      ],
+      nodes: {},
+    },
+  },
 ];

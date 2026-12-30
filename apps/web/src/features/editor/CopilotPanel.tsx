@@ -1,37 +1,62 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CanvasNode, getBindingDisplayLabel, PatchOperation } from '@cv-cms/shared';
-import { Check, Send, Square, X } from 'lucide-react';
+import {
+  BLOCK_PRESETS,
+  CanvasNode,
+  getBindingDisplayLabel,
+  PatchOperation,
+  REPEATER_SOURCE_META,
+  RepeaterDataSource,
+} from '@cv-cms/shared';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  Loader2,
+  Send,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react';
 import { AgentProgressCard } from '../../components/AgentProgressCard';
-import { api } from '../../lib/api';
+import { FormattedMessage } from '../../components/FormattedMessage';
+import { API_BASE_URL, getAccessToken } from '../../lib/api';
 import { useCanvasStore } from '../../stores/canvas.store';
+import { useToastStore } from '../../stores/toast.store';
 
 const STARTER_PROMPTS = [
+  'Tạo 1 CV Full-Stack Developer từ hồ sơ hiện có',
   'Chuyển CV sang bố cục 2 cột chuyên nghiệp',
   'Viết gọn và nổi bật hơn phần giới thiệu',
   'Đổi sang bảng màu Xanh Ngọc hiện đại',
 ];
 
-function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): string {
+function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): string | null {
   const getNodeName = (id: string | null | undefined) =>
-    (id && nodes[id]?.name) ? `“${nodes[id].name}”` : 'khối nội dung';
+    id && nodes[id]?.name ? `“${nodes[id].name}”` : 'khối nội dung';
 
   switch (op.op) {
     case 'apply_layout_blueprint':
-      return `Đổi bố cục: ${
+      return `Bố cục: ${
         op.blueprint === 'two-column-sidebar'
           ? '2 cột Sidebar'
           : op.blueprint === 'two-column-balanced'
             ? '2 cột sáng cân bằng'
             : '1 cột chuẩn ATS'
       }`;
+    case 'add_block_preset': {
+      const preset = BLOCK_PRESETS.find((p) => p.id === op.presetId);
+      return `Thêm cụm “${preset?.label || 'Mục nội dung'}”`;
+    }
     case 'reparent_node':
       return `Di chuyển ${getNodeName(op.nodeId)} vào ${
         op.targetParentId ? getNodeName(op.targetParentId) : 'Trang chính'
       }`;
     case 'update_data_store':
+      if (op.path === '_sampleCollections') return null;
       return `Cập nhật ${getBindingDisplayLabel(op.path)}`;
     case 'update_theme':
-      return 'Cập nhật bảng màu / phông chữ';
+      return 'Đổi bảng màu / phông chữ';
     case 'update_node':
       return `Chỉnh sửa ${getNodeName(op.nodeId)}`;
     case 'move_resize_node':
@@ -45,28 +70,43 @@ function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): s
   }
 }
 
+interface CopilotMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  durationSec?: string;
+  aborted?: boolean;
+  versionSummary?: string;
+  operations?: PatchOperation[];
+  sampleCollections?: string[];
+  savedVersion?: number;
+  status?: 'pending' | 'applying' | 'accepted' | 'rejected';
+}
+
 export const CopilotPanel: React.FC = () => {
-  const { doc, selectedNodeId, copilotFocusTick, applyAgentPatches } = useCanvasStore();
+  const {
+    doc,
+    selectedNodeId,
+    copilotFocusTick,
+    applyAgentPatches,
+    saveDocument,
+    syncSavedMeta,
+  } = useCanvasStore();
+  const showToast = useToastStore((s) => s.show);
 
   const copilotInputRef = useRef<HTMLTextAreaElement | null>(null);
   const copilotAbortRef = useRef<AbortController | null>(null);
   const copilotStartRef = useRef<number>(0);
+  const scrollBottomRef = useRef<HTMLDivElement | null>(null);
 
   const [instruction, setInstruction] = useState('');
   const [loading, setLoading] = useState(false);
-  const [messages, setMessages] = useState<
-    Array<{
-      role: 'user' | 'assistant';
-      text: string;
-      durationSec?: string;
-      aborted?: boolean;
-      operations?: PatchOperation[];
-      status?: 'pending' | 'accepted' | 'rejected';
-    }>
-  >([
+  const [liveStatus, setLiveStatus] = useState('Agent đang phân tích yêu cầu...');
+  const [liveSteps, setLiveSteps] = useState<string[]>([]);
+  const [expandedCards, setExpandedCards] = useState<Record<number, boolean>>({});
+  const [messages, setMessages] = useState<CopilotMessage[]>([
     {
       role: 'assistant',
-      text: 'Nhập yêu cầu chỉnh sửa nội dung, màu sắc hoặc đổi bố cục CV. Mọi thay đổi sẽ hiển thị để bạn xem và bấm Áp dụng.',
+      text: 'Nhập yêu cầu tạo mới CV, chỉnh sửa nội dung, đổi bố cục hoặc dán link JD/GitHub. Trợ lý sẽ kết hợp Hồ sơ gốc và tự tạo mẫu cho các mục còn trống.',
     },
   ]);
 
@@ -75,6 +115,10 @@ export const CopilotPanel: React.FC = () => {
       copilotInputRef.current?.focus();
     }
   }, [copilotFocusTick]);
+
+  useEffect(() => {
+    scrollBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, liveSteps, loading]);
 
   useEffect(() => {
     return () => {
@@ -92,6 +136,7 @@ export const CopilotPanel: React.FC = () => {
       copilotAbortRef.current = null;
     }
     setLoading(false);
+    setLiveSteps([]);
     if (!silent) {
       const sec = ((Date.now() - copilotStartRef.current) / 1000).toFixed(1);
       setMessages((m) => [
@@ -102,6 +147,41 @@ export const CopilotPanel: React.FC = () => {
           aborted: true,
         },
       ]);
+    }
+  };
+
+  const handleApplyAndSave = async (idx: number, msg: CopilotMessage) => {
+    if (!msg.operations?.length) return;
+    setMessages((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, status: 'applying' } : item)),
+    );
+
+    applyAgentPatches(msg.operations);
+    const commitMsg = msg.versionSummary || 'Cập nhật CV từ Trợ lý AI';
+    const saveRes = await saveDocument(commitMsg);
+
+    setMessages((prev) =>
+      prev.map((item, i) =>
+        i === idx
+          ? {
+              ...item,
+              status: 'accepted',
+              savedVersion: saveRes.ok ? saveRes.version : undefined,
+            }
+          : item,
+      ),
+    );
+
+    if (saveRes.ok) {
+      showToast({
+        variant: 'success',
+        message: `Đã áp dụng & lưu phiên bản: ${commitMsg}`,
+      });
+    } else if (saveRes.error) {
+      showToast({
+        variant: 'warning',
+        message: `Đã áp dụng lên Canvas nhưng chưa lưu được: ${saveRes.error}`,
+      });
     }
   };
 
@@ -128,33 +208,124 @@ export const CopilotPanel: React.FC = () => {
     const startedAt = Date.now();
     copilotStartRef.current = startedAt;
 
+    const history = messages
+      .slice(1)
+      .filter((m) => !m.aborted)
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text }));
+
     setMessages((m) => [...m, { role: 'user', text }]);
     setLoading(true);
+    setLiveStatus('Khởi chạy LangChain Agent...');
+    setLiveSteps([]);
 
     try {
-      const { data } = await api.post(
-        `/agent/cvs/${doc._id}/copilot`,
-        {
+      const res = await fetch(`${API_BASE_URL}/agent/cvs/${doc._id}/copilot/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getAccessToken()}`,
+        },
+        credentials: 'include',
+        signal: controller.signal,
+        body: JSON.stringify({
           instruction: text,
           selectedNodeId: selectedNodeId || undefined,
           autoApply: false,
-        },
-        { signal: controller.signal },
-      );
+          history,
+          currentState: {
+            title: doc.title,
+            templateSlug: doc.templateSlug,
+            theme: doc.theme,
+            dataStore: doc.dataStore,
+            pages: doc.pages,
+            nodes: doc.nodes,
+          },
+        }),
+      });
 
-      if (copilotAbortRef.current !== controller) return;
+      if (!res.ok || !res.body) {
+        throw new Error(`Máy chủ trả về lỗi (${res.status})`);
+      }
 
-      const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
-      setMessages((m) => [
-        ...m,
-        {
-          role: 'assistant',
-          text: data.explanation || 'Đã hoàn tất.',
-          durationSec,
-          operations: data.operations || [],
-          status: data.operations?.length ? 'pending' : undefined,
-        },
-      ]);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let receivedResult = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (copilotAbortRef.current !== controller) return;
+
+        buffer += decoder.decode(value, { stream: true });
+        const chunks = buffer.split('\n\n');
+        buffer = chunks.pop() || '';
+
+        for (const chunk of chunks) {
+          const eventMatch = /^event:\s*(.+)$/m.exec(chunk);
+          const dataMatch = /^data:\s*(.+)$/m.exec(chunk);
+          if (!dataMatch) continue;
+
+          const eventName = eventMatch?.[1]?.trim() || 'message';
+          const payload = JSON.parse(dataMatch[1]);
+
+          if (eventName === 'progress') {
+            if (payload.detail) {
+              setLiveStatus(payload.detail);
+              setLiveSteps((prev) =>
+                prev[prev.length - 1] === payload.detail ? prev : [...prev, payload.detail],
+              );
+            }
+          } else if (eventName === 'error') {
+            receivedResult = true;
+            setMessages((m) => [
+              ...m,
+              {
+                role: 'assistant',
+                text: `Lỗi: ${payload.message || 'Không thể xử lý yêu cầu.'}`,
+              },
+            ]);
+          } else if (eventName === 'result') {
+            receivedResult = true;
+            const durationSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+            const ops: PatchOperation[] = Array.isArray(payload.operations)
+              ? payload.operations
+              : [];
+
+            // Sync Header Saved badge immediately if Agent executed save_cv tool directly
+            if (payload.saved && typeof payload.saved.version === 'number') {
+              syncSavedMeta(payload.saved.version, payload.saved.title);
+            }
+
+            setMessages((m) => [
+              ...m,
+              {
+                role: 'assistant',
+                text: payload.explanation || 'Đã hoàn tất.',
+                durationSec,
+                versionSummary: payload.versionSummary || undefined,
+                operations: ops,
+                sampleCollections: Array.isArray(payload.sampleCollections)
+                  ? payload.sampleCollections
+                  : [],
+                savedVersion: payload.saved?.version,
+                status: ops.length > 0 ? 'pending' : undefined,
+              },
+            ]);
+          }
+        }
+      }
+
+      if (!receivedResult && !controller.signal.aborted) {
+        setMessages((m) => [
+          ...m,
+          {
+            role: 'assistant',
+            text: 'Kết nối luồng kết thúc sớm, vui lòng thử lại yêu cầu.',
+          },
+        ]);
+      }
     } catch (err: any) {
       if (
         controller.signal.aborted ||
@@ -168,13 +339,14 @@ export const CopilotPanel: React.FC = () => {
         ...m,
         {
           role: 'assistant',
-          text: `Lỗi: ${err?.response?.data?.message || err.message}`,
+          text: `Lỗi: ${err?.message || 'Không thể kết nối máy chủ AI.'}`,
         },
       ]);
     } finally {
       if (copilotAbortRef.current === controller) {
         copilotAbortRef.current = null;
         setLoading(false);
+        setLiveSteps([]);
       }
     }
   };
@@ -187,73 +359,161 @@ export const CopilotPanel: React.FC = () => {
         </div>
       )}
 
-      <div className="studio-scroll flex-1 space-y-2.5 overflow-y-auto p-3">
-        {messages.map((m, idx) => (
-          <div
-            key={idx}
-            className={`rounded-md border p-2.5 ${
-              m.role === 'user'
-                ? 'ml-5 border-[#131B36] bg-[#131B36] text-white'
-                : m.aborted
-                  ? 'border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B]'
-                  : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A]'
-            }`}
-          >
-            <p className="leading-relaxed whitespace-pre-wrap">{m.text}</p>
-            {m.durationSec && (
-              <div className="mt-1 font-mono text-[10px] text-[#94A3B8]">
-                Hoàn tất trong {m.durationSec}s
-              </div>
-            )}
+      <div className="studio-scroll flex-1 space-y-3 overflow-y-auto p-3">
+        {messages.map((m, idx) => {
+          const visibleOpLabels = (m.operations || [])
+            .map((op) => formatOpLabel(op, doc.nodes))
+            .filter((label): label is string => Boolean(label));
+          const isExpanded = Boolean(expandedCards[idx]);
+          const shownLabels = isExpanded ? visibleOpLabels : visibleOpLabels.slice(0, 3);
+          const hiddenCount = visibleOpLabels.length - shownLabels.length;
 
-            {m.operations && m.operations.length > 0 && (
-              <div className="mt-2 border-t border-[#E2E8F0] pt-2">
-                <ul className="mb-2 space-y-0.5 text-[10.5px] text-[#475569]">
-                  {m.operations.map((op, i) => (
-                    <li key={i}>• {formatOpLabel(op, doc.nodes)}</li>
-                  ))}
-                </ul>
-                {m.status === 'pending' && (
-                  <div className="flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        applyAgentPatches(m.operations!);
-                        setMessages((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, status: 'accepted' } : item,
-                          ),
-                        );
-                      }}
-                      className="flex flex-1 items-center justify-center gap-1 rounded-md bg-[#2563EB] py-1 font-medium text-white hover:bg-[#1D4ED8]"
-                    >
-                      <Check size={12} /> Áp dụng
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setMessages((prev) =>
-                          prev.map((item, i) =>
-                            i === idx ? { ...item, status: 'rejected' } : item,
-                          ),
-                        )
-                      }
-                      className="flex items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[#475569] hover:text-[#0F172A]"
-                    >
-                      <X size={12} /> Bỏ
-                    </button>
-                  </div>
-                )}
-                {m.status === 'accepted' && (
-                  <div className="text-[11px] font-medium text-[#16A34A]">Đã áp dụng.</div>
-                )}
-                {m.status === 'rejected' && (
-                  <div className="text-[11px] text-[#94A3B8]">Đã bỏ qua.</div>
-                )}
+          if (m.role === 'user') {
+            return (
+              <div
+                key={idx}
+                className="ml-6 rounded-lg bg-[#131B36] px-3 py-2 text-white shadow-xs"
+              >
+                <p className="leading-relaxed whitespace-pre-wrap">{m.text}</p>
               </div>
-            )}
-          </div>
-        ))}
+            );
+          }
+
+          return (
+            <div
+              key={idx}
+              className={`rounded-lg border p-3 ${
+                m.aborted
+                  ? 'border-dashed border-[#CBD5E1] bg-[#F8FAFC] text-[#64748B]'
+                  : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#1E293B]'
+              }`}
+            >
+              <FormattedMessage text={m.text} className="text-[11.5px]" />
+
+              {m.durationSec && (
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-[#94A3B8]">
+                  <span className="font-mono">Hoàn tất trong {m.durationSec}s</span>
+                  {m.savedVersion && !m.operations?.length && (
+                    <span className="font-medium text-[#16A34A]">Đã lưu v{m.savedVersion}</span>
+                  )}
+                </div>
+              )}
+
+              {m.sampleCollections && m.sampleCollections.length > 0 && (
+                <div className="mt-2.5 flex items-start gap-1.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-2 text-[10.5px] leading-snug text-[#92400E]">
+                  <Info size={13} className="mt-0.5 shrink-0 text-[#D97706]" />
+                  <span>
+                    Đã điền mẫu sẵn:{' '}
+                    <strong>
+                      {m.sampleCollections
+                        .map((c) => REPEATER_SOURCE_META[c as RepeaterDataSource]?.label || c)
+                        .join(', ')}
+                    </strong>
+                    . Bạn có thể bấm trực tiếp trên CV để sửa.
+                  </span>
+                </div>
+              )}
+
+              {/* Clean Proposal Preview Card */}
+              {m.operations && m.operations.length > 0 && (
+                <div className="mt-2.5 overflow-hidden rounded-md border border-[#DBEAFE] bg-white shadow-2xs">
+                  <div className="flex items-center justify-between gap-2 border-b border-[#EFF6FF] bg-[#F8FAFC] px-2.5 py-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <Sparkles size={12} className="shrink-0 text-[#2563EB]" />
+                      <span className="truncate text-[11px] font-semibold text-[#0F172A]">
+                        {m.versionSummary || 'Đề xuất chỉnh sửa CV'}
+                      </span>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+                      {visibleOpLabels.length || m.operations.length} thay đổi
+                    </span>
+                  </div>
+
+                  <div className="p-2.5">
+                    {shownLabels.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-[#475569]">
+                        {shownLabels.map((label, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#2563EB]" />
+                            <span>{label}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {visibleOpLabels.length > 3 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                        }
+                        className="mt-1.5 inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#2563EB] hover:underline"
+                      >
+                        {isExpanded ? (
+                          <>
+                            Thu gọn <ChevronUp size={11} />
+                          </>
+                        ) : (
+                          <>
+                            Xem thêm {hiddenCount} thay đổi <ChevronDown size={11} />
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    <div className="mt-2.5 border-t border-[#F1F5F9] pt-2">
+                      {m.status === 'pending' && (
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleApplyAndSave(idx, m)}
+                            className="flex flex-1 items-center justify-center gap-1 rounded-md bg-[#2563EB] py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1D4ED8]"
+                          >
+                            <Check size={12} /> Áp dụng & Lưu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMessages((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, status: 'rejected' } : item,
+                                ),
+                              )
+                            }
+                            className="flex items-center justify-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] text-[#475569] hover:text-[#0F172A]"
+                          >
+                            <X size={12} /> Bỏ
+                          </button>
+                        </div>
+                      )}
+                      {m.status === 'applying' && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#2563EB]">
+                          <Loader2 size={12} className="animate-spin" />
+                          Đang áp dụng & lưu phiên bản...
+                        </div>
+                      )}
+                      {m.status === 'accepted' && (
+                        <div className="flex items-center justify-between text-[11px] font-medium text-[#16A34A]">
+                          <span className="inline-flex items-center gap-1">
+                            <Check size={12} /> Đã áp dụng & lưu
+                          </span>
+                          {m.savedVersion && (
+                            <span className="font-mono text-[10px] text-[#64748B]">
+                              v{m.savedVersion}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {m.status === 'rejected' && (
+                        <div className="text-[11px] text-[#94A3B8]">Đã bỏ qua đề xuất này.</div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
 
         {messages.length === 1 && !loading && (
           <div className="space-y-1.5 pt-1">
@@ -275,10 +535,22 @@ export const CopilotPanel: React.FC = () => {
 
         <AgentProgressCard
           active={loading}
-          label="Agent đang phân tích & thiết kế..."
+          label={liveStatus}
           hint="Nhập yêu cầu mới để thay thế ngay"
           onStop={() => stopCopilot(false)}
         />
+
+        {loading && liveSteps.length > 1 && (
+          <div className="space-y-0.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-2 text-[10.5px] text-[#64748B]">
+            {liveSteps.slice(0, -1).map((step, i) => (
+              <div key={i} className="truncate">
+                ✓ {step}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div ref={scrollBottomRef} />
       </div>
 
       <div className="border-t border-[#E2E8F0] p-2.5">
@@ -297,7 +569,7 @@ export const CopilotPanel: React.FC = () => {
             placeholder={
               loading
                 ? 'Nhập yêu cầu mới để dừng lệnh cũ và chạy ngay...'
-                : 'VD: Đổi CV sang bố cục 2 cột đẹp mắt...'
+                : 'VD: Tạo 1 CV Full-Stack Developer, đổi bố cục, hoặc lưu CV...'
             }
             className="flex-1 resize-none rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
           />

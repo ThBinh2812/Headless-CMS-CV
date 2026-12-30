@@ -1,22 +1,22 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
 import { CvsModule } from '../cvs/cvs.module';
-import { McpModule } from '../mcp/mcp.module';
 import { ProfilesModule } from '../profiles/profiles.module';
+import { WebReaderModule } from '../web-reader/web-reader.module';
 import { AgentController } from './agent.controller';
 import { AgentService } from './agent.service';
-import { LlmService } from './llm.service';
 import { AgentSession, AgentSessionSchema } from './schemas/agent-session.schema';
+import { LangChainLlmService } from './services/langchain-llm.service';
 
 @Module({
   imports: [
     ProfilesModule,
     CvsModule,
-    McpModule,
+    WebReaderModule,
     MongooseModule.forFeature([{ name: AgentSession.name, schema: AgentSessionSchema }]),
   ],
   controllers: [AgentController],
-  providers: [LlmService, AgentService],
+  providers: [LangChainLlmService, AgentService],
   exports: [AgentService],
 })
 export class AgentModule {}
