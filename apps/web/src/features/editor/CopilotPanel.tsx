@@ -31,6 +31,27 @@ const STARTER_PROMPTS = [
   'Đổi sang bảng màu Xanh Ngọc hiện đại',
 ];
 
+function getProposalCardTitle(ops: PatchOperation[]): string {
+  const hasBlueprint = ops.some((o) => o.op === 'apply_layout_blueprint');
+  const dataCount = ops.filter(
+    (o) => o.op === 'update_data_store' && o.path !== '_sampleCollections',
+  ).length;
+  const hasTheme = ops.some((o) => o.op === 'update_theme');
+  const hasAdd = ops.some((o) => o.op === 'add_node' || o.op === 'add_block_preset');
+  const hasDelete = ops.some((o) => o.op === 'delete_node');
+  const hasNodeEdit = ops.some(
+    (o) => o.op === 'update_node' || o.op === 'move_resize_node' || o.op === 'reparent_node',
+  );
+
+  if (hasBlueprint && dataCount >= 2) return 'Dựng CV';
+  if (hasBlueprint) return 'Đổi bố cục';
+  if (hasTheme && !dataCount && !hasNodeEdit && !hasAdd && !hasDelete) return 'Đổi giao diện';
+  if (dataCount > 0 && !hasNodeEdit && !hasAdd && !hasDelete && !hasTheme) return 'Cập nhật nội dung';
+  if (hasAdd && !hasDelete && !hasNodeEdit) return 'Thêm khối';
+  if (hasDelete && !hasAdd && !hasNodeEdit) return 'Xóa khối';
+  return 'Chỉnh sửa CV';
+}
+
 function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): string | null {
   const getNodeName = (id: string | null | undefined) =>
     id && nodes[id]?.name ? `“${nodes[id].name}”` : 'khối nội dung';
@@ -417,14 +438,17 @@ export const CopilotPanel: React.FC = () => {
               {/* Clean Proposal Preview Card */}
               {m.operations && m.operations.length > 0 && (
                 <div className="mt-2.5 overflow-hidden rounded-md border border-[#DBEAFE] bg-white shadow-2xs">
-                  <div className="flex items-center justify-between gap-2 border-b border-[#EFF6FF] bg-[#F8FAFC] px-2.5 py-1.5">
+                  <div
+                    title={m.versionSummary || undefined}
+                    className="flex items-center justify-between gap-2 border-b border-[#EFF6FF] bg-[#F8FAFC] px-2.5 py-1.5"
+                  >
                     <div className="flex min-w-0 items-center gap-1.5">
                       <Sparkles size={12} className="shrink-0 text-[#2563EB]" />
-                      <span className="truncate text-[11px] font-semibold text-[#0F172A]">
-                        {m.versionSummary || 'Đề xuất chỉnh sửa CV'}
+                      <span className="whitespace-nowrap text-[11px] font-semibold text-[#0F172A]">
+                        {getProposalCardTitle(m.operations)}
                       </span>
                     </div>
-                    <span className="shrink-0 rounded-full bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
                       {visibleOpLabels.length || m.operations.length} thay đổi
                     </span>
                   </div>
@@ -447,7 +471,7 @@ export const CopilotPanel: React.FC = () => {
                         onClick={() =>
                           setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }))
                         }
-                        className="mt-1.5 inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#2563EB] hover:underline"
+                        className="mt-1.5 inline-flex items-center gap-0.5 text-[10.5px] font-medium text-[#2563EB] hover:underline focus:outline-none"
                       >
                         {isExpanded ? (
                           <>

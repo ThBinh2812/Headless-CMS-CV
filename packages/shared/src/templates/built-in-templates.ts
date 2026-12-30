@@ -31,7 +31,7 @@ export const SAMPLE_DATA_STORE = {
     'PostgreSQL',
     'Node.js',
     'Playwright',
-    'LLM & MCP Agents',
+    'LangChain & AI Agents',
     'Tailwind CSS',
     'Redis',
   ],
@@ -45,7 +45,7 @@ export const SAMPLE_DATA_STORE = {
       bullets: [
         'Thiết kế kiến trúc Headless CMS & trình kéo thả tài liệu phục vụ hơn 25,000 người dùng hoạt động hàng tháng.',
         'Xây dựng luồng xuất PDF chuẩn vector bằng Playwright giảm tỷ lệ lỗi font xuống 0% và rút ngắn thời gian render 45%.',
-        'Tích hợp AI Agent đọc kho mã nguồn qua MCP giúp tự động hóa 70% công đoạn chuẩn bị hồ sơ kỹ thuật.',
+        'Tích hợp AI Agent (LangChain & Playwright) đọc kho mã nguồn giúp tự động hóa 70% công đoạn chuẩn bị hồ sơ kỹ thuật.',
       ],
     },
     {
@@ -63,11 +63,11 @@ export const SAMPLE_DATA_STORE = {
     {
       id: 'proj-1',
       name: 'ModuCV — Agentic Headless CV Studio',
-      techStack: 'React · NestJS · MongoDB · GitHub MCP · Playwright',
+      techStack: 'React · NestJS · MongoDB · LangChain · Playwright',
       period: '2026',
       bullets: [
         'Xây dựng trình chỉnh sửa CV theo cây khối lồng nhau hỗ trợ kéo thả tự động sắp xếp bố cục, Undo/Redo và Data Binding.',
-        'Tích hợp GitHub MCP Server cho phép AI Agent đọc trực tiếp codebase để tổng hợp kinh nghiệm dự án chuẩn ATS.',
+        'Tích hợp LangChain ReAct Agent kết hợp Playwright giúp đọc trực tiếp dự án GitHub & tin tuyển dụng để tổng hợp CV chuẩn ATS.',
       ],
     },
   ],

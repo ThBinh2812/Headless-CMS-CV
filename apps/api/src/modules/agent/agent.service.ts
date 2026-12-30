@@ -85,7 +85,7 @@ export class AgentService {
 
     emit('save_profile', 'Lưu dự án và kỹ năng mới vào Hồ sơ gốc...');
     const { entry } = await this.profilesService.upsertCollectionEntry(userId, 'projects', {
-      source: 'github_web',
+      source: 'github',
       sourceRef: `${parsedRepo.owner}/${parsedRepo.repo}`,
       tags: projectEntry.tags,
       fields: {
@@ -99,7 +99,7 @@ export class AgentService {
 
     for (const skill of projectEntry.tags.slice(0, 10)) {
       await this.profilesService.upsertCollectionEntry(userId, 'skills', {
-        source: 'github_web',
+        source: 'github',
         sourceRef: `skill:${skill.toLowerCase()}`,
         tags: ['github'],
         fields: { name: skill },

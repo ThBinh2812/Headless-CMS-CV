@@ -1,17 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import { REPEATER_SOURCE_META, RepeaterDataSource } from '@cv-cms/shared';
 import {
-  ExternalLink,
+  Briefcase,
+  Check,
+  Code2,
   FolderGit2,
-  GitBranch,
+  Globe,
+  GraduationCap,
+  Languages,
+  Link2,
   Loader2,
-  Pencil,
-  Plus,
-  Search,
-  Sparkles,
-  Trash2,
+  Mail,
+  Phone,
+  Save,
+  ShieldCheck,
+  User,
 } from 'lucide-react';
-import { AgentProgressCard } from '../../components/AgentProgressCard';
 import { AppNavbar } from '../../components/AppNavbar';
 import { AutoGrowTextarea } from '../../components/AutoGrowTextarea';
 import {
@@ -19,31 +23,57 @@ import {
   createBlankCollectionFields,
 } from '../../components/CollectionEntryForm';
 import { Modal } from '../../components/Modal';
+import { QuickPickChips } from '../../components/QuickPickChips';
 import { TagListInput } from '../../components/TagListInput';
 import { api } from '../../lib/api';
-import { useAuthStore } from '../../stores/auth.store';
 import { confirmAction } from '../../stores/confirm.store';
 import { useToastStore } from '../../stores/toast.store';
+import { VaultCollectionTab } from './VaultCollectionTab';
+import { VaultLanguagesTab } from './VaultLanguagesTab';
+import { VaultProjectsTab } from './VaultProjectsTab';
+import {
+  HEADLINE_QUICK_PICKS,
+  LOCATION_QUICK_PICKS,
+  SKILL_SUGGESTION_GROUPS,
+} from './vault-presets';
+
+type VaultTabId =
+  | 'general'
+  | 'contact'
+  | 'experiences'
+  | 'projects'
+  | 'educations'
+  | 'skills'
+  | 'languages';
 
 interface EditingEntryState {
   source: RepeaterDataSource;
   entryId?: string;
   sourceRef?: string;
-  entrySource?: 'manual' | 'github_web' | 'github_mcp' | 'import';
+  entrySource?: 'manual' | 'github' | 'import';
   fields: Record<string, any>;
 }
 
+function extractGithubUsername(raw: string | undefined): string {
+  return String(raw || '')
+    .trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+    .replace(/^github\.com\//i, '')
+    .replace(/^@/, '')
+    .split('/')[0] || '';
+}
+
 export const VaultPage: React.FC = () => {
-  const { user, setUser } = useAuthStore();
   const showToast = useToastStore((s) => s.show);
 
-  const [tab, setTab] = useState<'basics' | 'career' | 'projects'>('basics');
+  const [tab, setTab] = useState<VaultTabId>('general');
   const [profile, setProfile] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
 
-  // GitHub Projects tab state (Playwright public reader)
-  const [ghUsername, setGhUsername] = useState(user?.githubUsername || '');
+  // GitHub Playwright Projects state
+  const [ghUsername, setGhUsername] = useState('');
   const [repoInput, setRepoInput] = useState('');
   const [syncingRepo, setSyncingRepo] = useState(false);
   const [reposList, setReposList] = useState<any[]>([]);
@@ -55,22 +85,17 @@ export const VaultPage: React.FC = () => {
     totalCommits: number;
   } | null>(null);
 
-  // Reusable modal for adding/editing Experience, Education, or Project entries
+  // Reusable add/edit modal for Experiences, Educations, Projects
   const [editingEntry, setEditingEntry] = useState<EditingEntryState | null>(null);
   const [savingEntry, setSavingEntry] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const pRes = await api.get('/profile');
-      setProfile(pRes.data);
-      const detectedUsername =
-        user?.githubUsername ||
-        String(pRes.data?.basics?.github || '')
-          .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
-          .split('/')[0] ||
-        '';
-      if (detectedUsername) setGhUsername(detectedUsername);
+      const { data } = await api.get('/profile');
+      setProfile(data);
+      setGhUsername(extractGithubUsername(data?.basics?.github));
+      setDirty(false);
     } finally {
       setLoading(false);
     }
@@ -92,6 +117,14 @@ export const VaultPage: React.FC = () => {
       .entries.map((e: any) => String(e.fields?.name || e.fields?.label || e.fields?.value || ''))
       .filter(Boolean);
 
+  const updateBasicsLocal = (patch: Record<string, any>) => {
+    setProfile((prev: any) => ({
+      ...prev,
+      basics: { ...(prev?.basics || {}), ...patch },
+    }));
+    setDirty(true);
+  };
+
   const updateTagCollectionLocal = (key: 'skills' | 'languages', values: string[]) => {
     const label = key === 'skills' ? 'Kỹ năng' : 'Ngôn ngữ';
     const nextEntries = values.map((v, idx) => ({
@@ -100,39 +133,52 @@ export const VaultPage: React.FC = () => {
       source: 'manual',
       fields: { name: v },
     }));
-    const existingCols = Array.isArray(profile.collections) ? [...profile.collections] : [];
-    const colIdx = existingCols.findIndex((c: any) => c.key === key);
-    if (colIdx >= 0) {
-      existingCols[colIdx] = { ...existingCols[colIdx], entries: nextEntries };
-    } else {
-      existingCols.push({ key, label, entries: nextEntries });
+    setProfile((prev: any) => {
+      const existingCols = Array.isArray(prev?.collections) ? [...prev.collections] : [];
+      const colIdx = existingCols.findIndex((c: any) => c.key === key);
+      if (colIdx >= 0) {
+        existingCols[colIdx] = { ...existingCols[colIdx], entries: nextEntries };
+      } else {
+        existingCols.push({ key, label, entries: nextEntries });
+      }
+      return { ...prev, collections: existingCols };
+    });
+    setDirty(true);
+  };
+
+  const persistGithubUsernameToProfile = async (cleanUser: string) => {
+    if (!cleanUser || !profile) return;
+    const expected = `github.com/${cleanUser}`;
+    if (profile.basics?.github === expected) return;
+    try {
+      const { data } = await api.put('/profile', {
+        basics: { ...(profile.basics || {}), github: expected },
+        collections: profile.collections,
+      });
+      setProfile(data);
+    } catch {
+      // Non-blocking helper
     }
-    setProfile({ ...profile, collections: existingCols });
   };
 
   const saveProfile = async () => {
+    if (!profile || saving) return;
     setSaving(true);
     try {
-      const cleanGh = ghUsername.trim().replace(/^@/, '');
+      const cleanGh = extractGithubUsername(ghUsername);
       const basicsToSave = {
         ...(profile.basics || {}),
-        github: cleanGh ? `github.com/${cleanGh}` : profile.basics?.github || '',
+        github: cleanGh ? `github.com/${cleanGh}` : '',
       };
 
-      const [{ data }] = await Promise.all([
-        api.put('/profile', {
-          basics: basicsToSave,
-          collections: profile.collections,
-        }),
-        cleanGh
-          ? api
-            .patch('/auth/github-settings', { username: cleanGh })
-            .then((res) => setUser(res.data))
-            .catch(() => { })
-          : Promise.resolve(),
-      ]);
+      const { data } = await api.put('/profile', {
+        basics: basicsToSave,
+        collections: profile.collections,
+      });
 
       setProfile(data);
+      setGhUsername(extractGithubUsername(data?.basics?.github));
+      setDirty(false);
       showToast({ variant: 'success', message: 'Đã lưu Hồ sơ gốc thành công.' });
     } catch (err: any) {
       showToast({
@@ -174,11 +220,17 @@ export const VaultPage: React.FC = () => {
         collectionLabel: REPEATER_SOURCE_META[editingEntry.source].label,
         fields: editingEntry.fields,
       });
-      setProfile(data.profile);
+      setProfile((prev: any) => ({
+        ...data.profile,
+        // Preserve any unsaved local edits in basics/tags while updating collections
+        basics: dirty && prev?.basics ? prev.basics : data.profile.basics,
+      }));
       setEditingEntry(null);
       showToast({
         variant: 'success',
-        message: editingEntry.entryId ? 'Đã cập nhật mục trong Hồ sơ gốc.' : 'Đã thêm mục mới vào Hồ sơ gốc.',
+        message: editingEntry.entryId
+          ? 'Đã cập nhật mục trong Hồ sơ gốc.'
+          : 'Đã thêm mục mới vào Hồ sơ gốc.',
       });
     } catch (err: any) {
       showToast({
@@ -199,12 +251,15 @@ export const VaultPage: React.FC = () => {
     });
     if (!ok) return;
     const { data } = await api.delete(`/profile/collections/${colKey}/entries/${entryId}`);
-    setProfile(data);
+    setProfile((prev: any) => ({
+      ...data,
+      basics: dirty && prev?.basics ? prev.basics : data.basics,
+    }));
     showToast({ variant: 'success', message: 'Đã xóa mục khỏi Hồ sơ gốc.' });
   };
 
   const fetchGithubRepos = async () => {
-    const cleanUser = ghUsername.trim().replace(/^@/, '');
+    const cleanUser = extractGithubUsername(ghUsername);
     if (!cleanUser) {
       showToast({
         variant: 'warning',
@@ -214,11 +269,10 @@ export const VaultPage: React.FC = () => {
     }
     setLoadingRepos(true);
     try {
-      await api
-        .patch('/auth/github-settings', { username: cleanUser })
-        .then((res) => setUser(res.data))
-        .catch(() => { });
-      const { data } = await api.get('/web-reader/github/repos', { params: { username: cleanUser } });
+      await persistGithubUsernameToProfile(cleanUser);
+      const { data } = await api.get('/web-reader/github/repos', {
+        params: { username: cleanUser },
+      });
       const list = Array.isArray(data) ? data : [];
       setReposList(list);
       if (list.length === 0) {
@@ -241,15 +295,12 @@ export const VaultPage: React.FC = () => {
     const raw = repoUrlOrSlug.trim();
     if (!raw) return;
 
-    const cleanUser = ghUsername.trim().replace(/^@/, '');
+    const cleanUser = extractGithubUsername(ghUsername);
     setSyncingRepo(true);
     setLastSyncReport(null);
     try {
       if (cleanUser) {
-        await api
-          .patch('/auth/github-settings', { username: cleanUser })
-          .then((res) => setUser(res.data))
-          .catch(() => { });
+        await persistGithubUsernameToProfile(cleanUser);
       }
 
       const { data } = await api.post('/agent/sync-github-repo', {
@@ -282,7 +333,7 @@ export const VaultPage: React.FC = () => {
   if (loading || !profile) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F5F7FB] text-xs text-[#64748B]">
-        <Loader2 size={14} className="mr-2 animate-spin text-[#2563EB]" /> Đang tải...
+        <Loader2 size={14} className="mr-2 animate-spin text-[#2563EB]" /> Đang tải Hồ sơ gốc...
       </div>
     );
   }
@@ -290,587 +341,499 @@ export const VaultPage: React.FC = () => {
   const experiences = getCollection('experiences').entries || [];
   const educations = getCollection('educations').entries || [];
   const projects = getCollection('projects').entries || [];
+  const skills = getTagValues('skills');
+  const languages = getTagValues('languages');
+
+  const hasGeneral = Boolean(
+    profile.basics?.fullName?.trim() &&
+      (profile.basics?.headline?.trim() || profile.basics?.summary?.trim()),
+  );
+  const hasContact = Boolean(
+    profile.basics?.email?.value?.trim() ||
+      profile.basics?.phone?.value?.trim() ||
+      ghUsername.trim() ||
+      profile.basics?.linkedin?.trim(),
+  );
+
+  const completedSections = [
+    hasGeneral,
+    hasContact,
+    experiences.length > 0,
+    projects.length > 0,
+    educations.length > 0,
+    skills.length > 0,
+    languages.length > 0,
+  ].filter(Boolean).length;
+  const totalSections = 7;
+
+  const navGroups: Array<{
+    title: string;
+    items: Array<{
+      id: VaultTabId;
+      label: string;
+      icon: React.ComponentType<{ size?: number; className?: string }>;
+      count?: number;
+      filled?: boolean;
+    }>;
+  }> = [
+    {
+      title: 'Hồ sơ cá nhân',
+      items: [
+        { id: 'general', label: 'Thông tin chung', icon: User, filled: hasGeneral },
+        { id: 'contact', label: 'Liên hệ & MXH', icon: Link2, filled: hasContact },
+      ],
+    },
+    {
+      title: 'Năng lực & Kinh nghiệm',
+      items: [
+        { id: 'experiences', label: 'Kinh nghiệm làm việc', icon: Briefcase, count: experiences.length },
+        { id: 'projects', label: 'Dự án & GitHub', icon: FolderGit2, count: projects.length },
+        { id: 'educations', label: 'Học vấn', icon: GraduationCap, count: educations.length },
+        { id: 'skills', label: 'Kỹ năng chuyên môn', icon: Code2, count: skills.length },
+        { id: 'languages', label: 'Ngôn ngữ', icon: Languages, count: languages.length },
+      ],
+    },
+  ];
 
   return (
     <div className="min-h-screen bg-[#F5F7FB] text-[#0F172A]">
       <AppNavbar />
 
-      <main className="mx-auto max-w-5xl px-6 py-9">
-        <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+      <main className="mx-auto max-w-6xl px-6 py-8">
+        {/* Top Settings Header Bar */}
+        <div className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-5">
           <div>
-            <h1 className="text-xl font-bold text-[#0F172A]">Hồ sơ gốc & Kho dự án</h1>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-xl font-bold text-[#0F172A]">Hồ sơ gốc & Kho dự án</h1>
+              {saving ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
+                  <Loader2 size={10} className="animate-spin" /> Đang lưu
+                </span>
+              ) : dirty ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-0.5 text-[11px] font-medium text-[#B45309]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" /> Chưa lưu
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-0.5 text-[11px] font-medium text-[#15803D]">
+                  <Check size={11} /> Đã lưu
+                </span>
+              )}
+            </div>
             <p className="mt-1 text-xs text-[#64748B]">
-              Lưu thông tin cá nhân, kinh nghiệm, học vấn và dự án GitHub tại một nơi để AI tự động
-              chọn lọc và điền nhanh vào CV.
+              Nguồn dữ liệu chuẩn cho mọi CV — AI Agent sẽ tự động lấy thông tin từ đây khi bạn dựng CV mới.
             </p>
           </div>
-          {tab !== 'projects' && (
+
+          <div className="flex items-center gap-4">
+            {/* Compact Profile Completeness Indicator */}
+            <div className="hidden items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 sm:flex">
+              <div className="text-[11px] text-[#64748B]">
+                Hoàn thiện:{' '}
+                <span className="font-semibold text-[#0F172A]">
+                  {completedSections}/{totalSections}
+                </span>
+              </div>
+              <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#E2E8F0]">
+                <div
+                  className="h-full rounded-full bg-[#2563EB] transition-all"
+                  style={{ width: `${Math.round((completedSections / totalSections) * 100)}%` }}
+                />
+              </div>
+            </div>
+
             <button
+              type="button"
               onClick={saveProfile}
-              disabled={saving}
-              className="flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+              disabled={saving || !dirty}
+              className={`inline-flex items-center gap-1.5 rounded-md px-4 py-2 text-xs font-semibold transition ${
+                saving
+                  ? 'bg-[#2563EB]/80 text-white'
+                  : dirty
+                    ? 'bg-[#2563EB] text-white shadow-xs hover:bg-[#1D4ED8]'
+                    : 'border border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+              }`}
             >
-              {saving && <Loader2 size={13} className="animate-spin" />}
-              Lưu thay đổi
-            </button>
-          )}
-        </div>
-
-        {/* 3 Clean Focused Tabs */}
-        <div className="mb-6 flex gap-6 border-b border-[#E2E8F0] text-xs font-medium">
-          {[
-            { id: 'basics', label: 'Thông tin cá nhân' },
-            {
-              id: 'career',
-              label: `Kinh nghiệm & Học vấn (${experiences.length + educations.length})`,
-            },
-            { id: 'projects', label: `Dự án & GitHub (${projects.length})` },
-          ].map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id as any)}
-              className={`pb-2.5 transition ${tab === t.id
-                ? 'border-b-2 border-[#2563EB] text-[#2563EB]'
-                : 'text-[#64748B] hover:text-[#0F172A]'
-                }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {/* TAB 1: THÔNG TIN CÁ NHÂN */}
-        {tab === 'basics' && (
-          <div className="rounded-lg border border-[#E2E8F0] bg-white p-6 shadow-xs">
-            <div className="grid gap-4 text-xs md:grid-cols-2">
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">Họ và tên</label>
-                <input
-                  value={profile.basics?.fullName || ''}
-                  onChange={(e) =>
-                    setProfile({
-                      ...profile,
-                      basics: { ...profile.basics, fullName: e.target.value },
-                    })
-                  }
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">Chức danh</label>
-                <input
-                  value={profile.basics?.headline || ''}
-                  onChange={(e) =>
-                    setProfile({
-                      ...profile,
-                      basics: { ...profile.basics, headline: e.target.value },
-                    })
-                  }
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">Email</label>
-                <input
-                  value={profile.basics?.email?.value ?? ''}
-                  onChange={(e) =>
-                    setProfile({
-                      ...profile,
-                      basics: {
-                        ...profile.basics,
-                        email: {
-                          ...(profile.basics?.email || { sensitive: true, maskMode: 'partial' }),
-                          value: e.target.value,
-                        },
-                      },
-                    })
-                  }
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">Số điện thoại</label>
-                <input
-                  value={profile.basics?.phone?.value ?? ''}
-                  onChange={(e) =>
-                    setProfile({
-                      ...profile,
-                      basics: {
-                        ...profile.basics,
-                        phone: {
-                          ...(profile.basics?.phone || { sensitive: true, maskMode: 'hide' }),
-                          value: e.target.value,
-                        },
-                      },
-                    })
-                  }
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">Địa điểm</label>
-                <input
-                  value={profile.basics?.location || ''}
-                  onChange={(e) =>
-                    setProfile({
-                      ...profile,
-                      basics: { ...profile.basics, location: e.target.value },
-                    })
-                  }
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block font-medium text-[#334155]">
-                  GitHub Username (để lọc đóng góp & quét repo)
-                </label>
-                <input
-                  value={ghUsername}
-                  onChange={(e) => setGhUsername(e.target.value)}
-                  placeholder="vd: cocytus2812"
-                  className="w-full rounded-md border border-[#CBD5E1] px-3 py-2 font-mono text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="mb-1.5 block font-medium text-[#334155]">Giới thiệu bản thân</label>
-                <AutoGrowTextarea
-                  minHeight={96}
-                  value={profile.basics?.summary || ''}
-                  onChange={(val) =>
-                    setProfile({
-                      ...profile,
-                      basics: { ...profile.basics, summary: val },
-                    })
-                  }
-                  className="p-3 text-sm"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 2: KINH NGHIỆM, HỌC VẤN, KỸ NĂNG & NGÔN NGỮ */}
-        {tab === 'career' && (
-          <div className="space-y-6">
-            <div className="grid gap-5 md:grid-cols-2">
-              {/* Kinh nghiệm làm việc */}
-              <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-                <div className="mb-3.5 flex items-center justify-between border-b border-[#F1F5F9] pb-2.5">
-                  <div>
-                    <h2 className="text-sm font-bold text-[#0F172A]">Kinh nghiệm làm việc</h2>
-                    <p className="text-[11px] text-[#64748B]">{experiences.length} mục đã lưu</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openCreateModal('experiences')}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
-                  >
-                    <Plus size={12} /> Thêm
-                  </button>
-                </div>
-
-                {experiences.length === 0 ? (
-                  <p className="py-6 text-center text-[#94A3B8]">
-                    Chưa có kinh nghiệm nào. Nhấn <strong>+ Thêm</strong> để nhập.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#F1F5F9]">
-                    {experiences.map((entry: any) => (
-                      <div key={entry.id} className="flex items-start justify-between gap-2 py-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-[#0F172A]">
-                            {entry.fields?.role || 'Chưa có chức vụ'}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[#64748B]">
-                            {[entry.fields?.company, entry.fields?.period]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </div>
-                          {Array.isArray(entry.fields?.bullets) && entry.fields.bullets.length > 0 && (
-                            <p className="mt-1 line-clamp-2 text-[11px] text-[#475569]">
-                              • {entry.fields.bullets[0]}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            title="Sửa"
-                            onClick={() => openEditModal('experiences', entry)}
-                            className="rounded p-1 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            title="Xóa"
-                            onClick={() => deleteEntry('experiences', entry.id, entry.fields?.role)}
-                            className="rounded p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626]"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Học vấn */}
-              <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-                <div className="mb-3.5 flex items-center justify-between border-b border-[#F1F5F9] pb-2.5">
-                  <div>
-                    <h2 className="text-sm font-bold text-[#0F172A]">Học vấn</h2>
-                    <p className="text-[11px] text-[#64748B]">{educations.length} mục đã lưu</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openCreateModal('educations')}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] px-2.5 py-1.5 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
-                  >
-                    <Plus size={12} /> Thêm
-                  </button>
-                </div>
-
-                {educations.length === 0 ? (
-                  <p className="py-6 text-center text-[#94A3B8]">
-                    Chưa có thông tin học vấn. Nhấn <strong>+ Thêm</strong> để nhập.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[#F1F5F9]">
-                    {educations.map((entry: any) => (
-                      <div key={entry.id} className="flex items-start justify-between gap-2 py-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="font-semibold text-[#0F172A]">
-                            {entry.fields?.degree || 'Chưa có bằng cấp'}
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[#64748B]">
-                            {[entry.fields?.school, entry.fields?.period]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </div>
-                          {entry.fields?.details && (
-                            <p className="mt-1 line-clamp-2 text-[11px] text-[#475569]">
-                              {entry.fields.details}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            title="Sửa"
-                            onClick={() => openEditModal('educations', entry)}
-                            className="rounded p-1 text-[#64748B] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
-                          >
-                            <Pencil size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            title="Xóa"
-                            onClick={() => deleteEntry('educations', entry.id, entry.fields?.degree)}
-                            className="rounded p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626]"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Kỹ năng & Ngôn ngữ (reusing TagListInput) */}
-            <div className="grid gap-5 md:grid-cols-2">
-              <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-                <h2 className="mb-1 text-sm font-bold text-[#0F172A]">Kỹ năng chuyên môn</h2>
-                <p className="mb-3 text-[11px] text-[#64748B]">
-                  Nhập từng kỹ năng rồi nhấn Enter hoặc dấu phẩy (nhớ bấm Lưu thay đổi ở trên).
-                </p>
-                <TagListInput
-                  values={getTagValues('skills')}
-                  onChange={(vals) => updateTagCollectionLocal('skills', vals)}
-                  placeholder="VD: TypeScript, React, NestJS, MongoDB..."
-                />
-              </div>
-
-              <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-                <h2 className="mb-1 text-sm font-bold text-[#0F172A]">Ngôn ngữ</h2>
-                <p className="mb-3 text-[11px] text-[#64748B]">
-                  Nhập ngoại ngữ & chứng chỉ rồi nhấn Enter (nhớ bấm Lưu thay đổi ở trên).
-                </p>
-                <TagListInput
-                  values={getTagValues('languages')}
-                  onChange={(vals) => updateTagCollectionLocal('languages', vals)}
-                  placeholder="VD: Tiếng Anh (IELTS 7.5), Tiếng Nhật (N3)..."
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 3: DỰ ÁN & GITHUB MCP (Dedicated Projects Management Tab) */}
-        {tab === 'projects' && (
-          <div className="space-y-6">
-            {/* GitHub MCP Quick Analyzer Card (no PAT input — uses .env server token) */}
-            <div className="space-y-4 rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F1F5F9] pb-3.5">
-                <div>
-                  <h2 className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
-                    <FolderGit2 size={16} className="text-[#2563EB]" />
-                    Nhập nhanh dự án từ GitHub
-                  </h2>
-                  <p className="mt-1 text-[#64748B]">
-                    Nhập GitHub username & dán link repo công khai — hệ thống tự đọc và lọc các đóng góp của bạn để tạo mô tả dự án chuẩn CV.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid gap-3 md:grid-cols-12">
-                <div className="md:col-span-4">
-                  <label className="mb-1 block text-[11px] font-medium text-[#334155]">
-                    GitHub Username của bạn
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      value={ghUsername}
-                      onChange={(e) => setGhUsername(e.target.value)}
-                      placeholder="vd: cocytus2812"
-                      className="h-9 min-w-0 flex-1 rounded-md border border-[#CBD5E1] px-3 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={loadingRepos || !ghUsername.trim()}
-                      onClick={fetchGithubRepos}
-                      title="Tải danh sách public repo của username này"
-                      className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-40"
-                    >
-                      {loadingRepos ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Search size={13} />
-                      )}
-                      <span>Tìm repo</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="md:col-span-8">
-                  <label className="mb-1 block text-[11px] font-medium text-[#334155]">
-                    Link Repository GitHub (hoặc dạng owner/repo)
-                  </label>
-                  <div className="flex gap-2">
-                    <input
-                      value={repoInput}
-                      onChange={(e) => setRepoInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && repoInput.trim() && !syncingRepo) {
-                          e.preventDefault();
-                          syncRepoViaPlaywright(repoInput);
-                        }
-                      }}
-                      placeholder="https://github.com/username/ten-du-an"
-                      className="h-9 min-w-0 flex-1 rounded-md border border-[#CBD5E1] px-3 font-mono text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      disabled={syncingRepo || !repoInput.trim()}
-                      onClick={() => syncRepoViaPlaywright(repoInput)}
-                      className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-[#2563EB] px-4 font-semibold text-white transition hover:bg-[#1D4ED8] disabled:opacity-40"
-                    >
-                      {syncingRepo ? (
-                        <Loader2 size={13} className="animate-spin" />
-                      ) : (
-                        <Sparkles size={13} />
-                      )}
-                      <span>Phân tích & Lưu</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <AgentProgressCard
-                active={syncingRepo}
-                label="Đang phân tích mã nguồn & lịch sử đóng góp từ GitHub..."
-              />
-
-              {lastSyncReport && !syncingRepo && (
-                <div className="rounded-md border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-[11px] text-[#1E3A8A]">
-                  <div className="font-semibold">
-                    Đã phân tích xong <span className="font-mono">{lastSyncReport.repo}</span>
-                    {lastSyncReport.contributorCommits > 0
-                      ? ` · Đã lọc ${lastSyncReport.contributorCommits} commit đóng góp của bạn`
-                      : lastSyncReport.totalCommits > 0
-                        ? ` · Đã đọc ${lastSyncReport.totalCommits} commit gần nhất`
-                        : ''}
-                  </div>
-                  {lastSyncReport.steps.length > 0 && (
-                    <details className="mt-1.5">
-                      <summary className="cursor-pointer text-[10.5px] font-medium text-[#1D4ED8] hover:underline">
-                        Xem chi tiết {lastSyncReport.steps.length} bước đọc mã nguồn
-                      </summary>
-                      <div className="mt-1.5 flex flex-wrap gap-1">
-                        {lastSyncReport.steps.map((t, i) => (
-                          <span
-                            key={i}
-                            className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-[#1D4ED8]"
-                          >
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-                </div>
-              )}
-
-              {reposList.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[10.5px] font-semibold tracking-wider text-[#64748B] uppercase">
-                    Kho mã nguồn tìm thấy ({reposList.length})
-                  </div>
-                  <div className="max-h-56 divide-y divide-[#F1F5F9] overflow-y-auto rounded-md border border-[#E2E8F0]">
-                    {reposList.map((r) => (
-                      <div
-                        key={r.fullName}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-[#F8FAFC]"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-mono font-semibold text-[#0F172A]">
-                            {r.fullName}
-                          </div>
-                          <div className="truncate text-[11px] text-[#64748B]">
-                            {r.language || 'Repository'} · {r.description || 'Chưa có mô tả'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={syncingRepo}
-                          onClick={() => syncRepoViaPlaywright(r.fullName)}
-                          className="shrink-0 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] disabled:opacity-40"
-                        >
-                          Phân tích & Lưu
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Saved Projects List */}
-            <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-xs">
-              <div className="mb-4 flex items-center justify-between border-b border-[#F1F5F9] pb-3">
-                <div>
-                  <h2 className="text-sm font-bold text-[#0F172A]">
-                    Dự án đã lưu ({projects.length})
-                  </h2>
-                  <p className="text-[11px] text-[#64748B]">
-                    AI sẽ ưu tiên sử dụng các dự án này khi tạo CV từ JD hoặc khi bạn bấm “Lấy từ Hồ
-                    sơ gốc” trong Editor.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openCreateModal('projects')}
-                  className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] px-3 py-1.5 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
-                >
-                  <Plus size={12} /> Thêm thủ công
-                </button>
-              </div>
-
-              {projects.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] py-10 text-center text-[#64748B]">
-                  Chưa có dự án nào. Dán link GitHub repo ở khung trên để phân tích tự động hoặc bấm{' '}
-                  <strong>+ Thêm thủ công</strong>.
-                </div>
+              {saving ? (
+                <>
+                  <Loader2 size={13} className="animate-spin" />
+                  Đang lưu...
+                </>
+              ) : dirty ? (
+                <>
+                  <Save size={13} />
+                  Lưu thay đổi
+                </>
               ) : (
-                <div className="grid gap-3 md:grid-cols-2">
-                  {projects.map((entry: any) => (
-                    <div
-                      key={entry.id}
-                      className="flex flex-col justify-between rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/60 p-4"
-                    >
-                      <div>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-[#0F172A]">
-                                {entry.fields?.name || 'Dự án chưa đặt tên'}
-                              </span>
-                              {entry.fields?.period && (
-                                <span className="text-[11px] text-[#64748B]">
-                                  ({entry.fields.period})
-                                </span>
-                              )}
-                            </div>
-                            {entry.fields?.techStack && (
-                              <div className="mt-1 text-[11px] font-medium text-[#2563EB]">
-                                {entry.fields.techStack}
-                              </div>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              title="Chỉnh sửa dự án"
-                              onClick={() => openEditModal('projects', entry)}
-                              className="rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
-                            >
-                              <Pencil size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              title="Xóa dự án"
-                              onClick={() => deleteEntry('projects', entry.id, entry.fields?.name)}
-                              className="rounded p-1 text-[#94A3B8] hover:bg-[#FEE2E2] hover:text-[#DC2626]"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
+                <>
+                  <Check size={13} />
+                  Đã lưu
+                </>
+              )}
+            </button>
+          </div>
+        </div>
 
-                        {Array.isArray(entry.fields?.bullets) && entry.fields.bullets.length > 0 && (
-                          <ul className="mt-2.5 space-y-1 text-[11px] leading-relaxed text-[#334155]">
-                            {entry.fields.bullets.slice(0, 3).map((b: string, i: number) => (
-                              <li key={i} className="flex gap-1.5">
-                                <span className="text-[#2563EB]">•</span>
-                                <span>{b}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-
-                      <div className="mt-3 flex items-center justify-between border-t border-[#E2E8F0] pt-2.5 text-[10.5px]">
-                        {entry.source === 'github_web' || entry.source === 'github_mcp' ? (
-                          <span className="inline-flex items-center gap-1 rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[#1D4ED8]">
-                            <GitBranch size={10} /> GitHub
-                          </span>
-                        ) : (
-                          <span className="text-[#94A3B8]">Nhập thủ công</span>
-                        )}
-                        {entry.fields?.repoUrl && (
-                          <a
-                            href={entry.fields.repoUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 font-medium text-[#475569] hover:text-[#2563EB]"
+        {/* GitHub-Settings 2-Column Layout */}
+        <div className="flex flex-col gap-7 md:flex-row md:items-start">
+          {/* Left Vertical Settings Navigation Tree */}
+          <aside className="w-full shrink-0 md:sticky md:top-6 md:w-60">
+            <nav aria-label="Danh mục Hồ sơ gốc" className="space-y-5">
+              {navGroups.map((group, gIdx) => (
+                <div key={group.title} className={gIdx > 0 ? 'border-t border-[#E2E8F0] pt-4' : ''}>
+                  <div className="mb-1.5 px-2.5 text-[10.5px] font-semibold tracking-wider text-[#64748B] uppercase">
+                    {group.title}
+                  </div>
+                  <ul className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const Icon = item.icon;
+                      const active = tab === item.id;
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => setTab(item.id)}
+                            className={`relative flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs transition ${
+                              active
+                                ? 'bg-white font-semibold text-[#0F172A] shadow-2xs ring-1 ring-[#E2E8F0]'
+                                : 'font-medium text-[#475569] hover:bg-[#E2E8F0]/55 hover:text-[#0F172A]'
+                            }`}
                           >
-                            Xem repo <ExternalLink size={10} />
-                          </a>
-                        )}
+                            {active && (
+                              <span className="absolute top-1.5 bottom-1.5 left-0 w-[3px] rounded-r bg-[#2563EB]" />
+                            )}
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <Icon
+                                size={15}
+                                className={active ? 'shrink-0 text-[#2563EB]' : 'shrink-0 text-[#64748B]'}
+                              />
+                              <span className="truncate">{item.label}</span>
+                            </span>
+
+                            {item.count !== undefined ? (
+                              <span
+                                className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                                  active
+                                    ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : item.count > 0
+                                      ? 'bg-[#E2E8F0]/80 text-[#334155]'
+                                      : 'bg-transparent text-[#94A3B8]'
+                                }`}
+                              >
+                                {item.count}
+                              </span>
+                            ) : item.filled ? (
+                              <span
+                                title="Đã điền thông tin"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22C55E]"
+                              />
+                            ) : null}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </nav>
+          </aside>
+
+          {/* Right Focused Content Pane */}
+          <section className="min-w-0 flex-1">
+            {/* TAB 1: THÔNG TIN CHUNG */}
+            {tab === 'general' && (
+              <div className="space-y-5">
+                <div className="border-b border-[#E2E8F0] pb-4">
+                  <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
+                    <User size={17} className="text-[#2563EB]" />
+                    <span>Thông tin chung</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    Thông tin cơ bản xuất hiện ở phần tiêu đề CV. Chọn nhanh các thẻ gợi ý hoặc nhập tự do theo nhu cầu.
+                  </p>
+                </div>
+
+                <div className="space-y-5 rounded-lg border border-[#E2E8F0] bg-white p-6 text-xs shadow-2xs">
+                  <div>
+                    <label className="mb-1.5 block font-semibold text-[#334155]">Họ và tên</label>
+                    <input
+                      value={profile.basics?.fullName || ''}
+                      onChange={(e) => updateBasicsLocal({ fullName: e.target.value })}
+                      placeholder="VD: Nguyễn Minh Anh"
+                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
+                    />
+                  </div>
+
+                  <div className="border-t border-[#F1F5F9] pt-5">
+                    <label className="mb-1.5 block font-semibold text-[#334155]">
+                      Chức danh / Vị trí mục tiêu
+                    </label>
+                    <input
+                      value={profile.basics?.headline || ''}
+                      onChange={(e) => updateBasicsLocal({ headline: e.target.value })}
+                      placeholder="VD: Full-Stack Developer"
+                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
+                    />
+                    <QuickPickChips
+                      label="Chức danh phổ biến"
+                      options={HEADLINE_QUICK_PICKS}
+                      value={profile.basics?.headline || ''}
+                      onSelect={(val) => updateBasicsLocal({ headline: val })}
+                    />
+                  </div>
+
+                  <div className="border-t border-[#F1F5F9] pt-5">
+                    <label className="mb-1.5 block font-semibold text-[#334155]">Địa điểm</label>
+                    <input
+                      value={profile.basics?.location || ''}
+                      onChange={(e) => updateBasicsLocal({ location: e.target.value })}
+                      placeholder="VD: TP. Hồ Chí Minh, Việt Nam"
+                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
+                    />
+                    <QuickPickChips
+                      label="Khu vực phổ biến"
+                      options={LOCATION_QUICK_PICKS}
+                      value={profile.basics?.location || ''}
+                      onSelect={(val) => updateBasicsLocal({ location: val })}
+                    />
+                  </div>
+
+                  <div className="border-t border-[#F1F5F9] pt-5">
+                    <label className="mb-1.5 block font-semibold text-[#334155]">
+                      Giới thiệu bản thân
+                    </label>
+                    <AutoGrowTextarea
+                      minHeight={104}
+                      value={profile.basics?.summary || ''}
+                      onChange={(val) => updateBasicsLocal({ summary: val })}
+                      placeholder="Tóm tắt ngắn gọn thế mạnh, số năm kinh nghiệm và mục tiêu nghề nghiệp của bạn..."
+                      className="p-3 text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: LIÊN HỆ & MẠNG XÃ HỘI */}
+            {tab === 'contact' && (
+              <div className="space-y-5">
+                <div className="border-b border-[#E2E8F0] pb-4">
+                  <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
+                    <Link2 size={17} className="text-[#2563EB]" />
+                    <span>Liên hệ & Mạng xã hội</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    Quản lý thông tin liên lạc, quyền riêng tư khi chia sẻ CV công khai và các liên kết hồ sơ kỹ thuật.
+                  </p>
+                </div>
+
+                <div className="space-y-5 rounded-lg border border-[#E2E8F0] bg-white p-6 text-xs shadow-2xs">
+                  <div className="grid gap-5 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
+                        <Mail size={13} className="text-[#64748B]" /> Email liên hệ
+                      </label>
+                      <input
+                        type="email"
+                        value={profile.basics?.email?.value ?? ''}
+                        onChange={(e) =>
+                          updateBasicsLocal({
+                            email: {
+                              ...(profile.basics?.email || { sensitive: true, maskMode: 'partial' }),
+                              value: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="ten.ban@gmail.com"
+                        className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                      />
+                      <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#64748B]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(profile.basics?.email?.sensitive)}
+                          onChange={(e) =>
+                            updateBasicsLocal({
+                              email: {
+                                ...(profile.basics?.email || { value: '', maskMode: 'partial' }),
+                                sensitive: e.target.checked,
+                              },
+                            })
+                          }
+                          className="rounded border-[#CBD5E1] text-[#2563EB]"
+                        />
+                        <ShieldCheck size={12} className="text-[#2563EB]" />
+                        Che bớt khi chia sẻ CV công khai
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
+                        <Phone size={13} className="text-[#64748B]" /> Số điện thoại
+                      </label>
+                      <input
+                        value={profile.basics?.phone?.value ?? ''}
+                        onChange={(e) =>
+                          updateBasicsLocal({
+                            phone: {
+                              ...(profile.basics?.phone || { sensitive: true, maskMode: 'hide' }),
+                              value: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="0901 234 567"
+                        className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                      />
+                      <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#64748B]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(profile.basics?.phone?.sensitive)}
+                          onChange={(e) =>
+                            updateBasicsLocal({
+                              phone: {
+                                ...(profile.basics?.phone || { value: '', maskMode: 'hide' }),
+                                sensitive: e.target.checked,
+                              },
+                            })
+                          }
+                          className="rounded border-[#CBD5E1] text-[#2563EB]"
+                        />
+                        <ShieldCheck size={12} className="text-[#2563EB]" />
+                        Ẩn số điện thoại khi công khai
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 border-t border-[#F1F5F9] pt-5">
+                    <div>
+                      <label className="mb-1.5 block font-semibold text-[#334155]">
+                        GitHub Username
+                      </label>
+                      <div className="flex h-9.5 overflow-hidden rounded-md border border-[#CBD5E1] focus-within:border-[#2563EB] sm:max-w-md">
+                        <span className="flex items-center border-r border-[#E2E8F0] bg-[#F8FAFC] px-3 font-mono text-xs text-[#64748B]">
+                          github.com/
+                        </span>
+                        <input
+                          value={ghUsername}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGhUsername(val);
+                            const clean = extractGithubUsername(val);
+                            updateBasicsLocal({ github: clean ? `github.com/${clean}` : '' });
+                          }}
+                          placeholder="username"
+                          className="min-w-0 flex-1 px-3 font-mono text-xs text-[#0F172A] focus:outline-none"
+                        />
+                      </div>
+                      <p className="mt-1 text-[11px] text-[#94A3B8]">
+                        Dùng để lọc chính xác commit đóng góp của bạn khi quét kho mã nguồn ở tab Dự án.
+                      </p>
+                    </div>
+
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1.5 block font-semibold text-[#334155]">LinkedIn</label>
+                        <input
+                          value={profile.basics?.linkedin || ''}
+                          onChange={(e) => updateBasicsLocal({ linkedin: e.target.value })}
+                          placeholder="linkedin.com/in/ten-cua-ban"
+                          className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
+                          <Globe size={13} className="text-[#64748B]" /> Website / Portfolio
+                        </label>
+                        <input
+                          value={profile.basics?.website || ''}
+                          onChange={(e) => updateBasicsLocal({ website: e.target.value })}
+                          placeholder="https://portfolio.dev"
+                          className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                        />
                       </div>
                     </div>
-                  ))}
+                  </div>
                 </div>
-              )}
-            </div>
-          </div>
-        )}
+              </div>
+            )}
+
+            {/* TAB 3: KINH NGHIỆM LÀM VIỆC */}
+            {tab === 'experiences' && (
+              <VaultCollectionTab
+                kind="experiences"
+                entries={experiences}
+                onCreate={() => openCreateModal('experiences')}
+                onEdit={(entry) => openEditModal('experiences', entry)}
+                onDelete={(id, title) => deleteEntry('experiences', id, title)}
+              />
+            )}
+
+            {/* TAB 4: DỰ ÁN CÁ NHÂN & GITHUB */}
+            {tab === 'projects' && (
+              <VaultProjectsTab
+                projects={projects}
+                ghUsername={ghUsername}
+                onChangeGhUsername={(val) => setGhUsername(val)}
+                repoInput={repoInput}
+                onChangeRepoInput={(val) => setRepoInput(val)}
+                loadingRepos={loadingRepos}
+                syncingRepo={syncingRepo}
+                reposList={reposList}
+                lastSyncReport={lastSyncReport}
+                onFetchRepos={fetchGithubRepos}
+                onSyncRepo={syncRepoViaPlaywright}
+                onCreateManual={() => openCreateModal('projects')}
+                onEditProject={(entry) => openEditModal('projects', entry)}
+                onDeleteProject={(id, name) => deleteEntry('projects', id, name)}
+              />
+            )}
+
+            {/* TAB 5: HỌC VẤN */}
+            {tab === 'educations' && (
+              <VaultCollectionTab
+                kind="educations"
+                entries={educations}
+                onCreate={() => openCreateModal('educations')}
+                onEdit={(entry) => openEditModal('educations', entry)}
+                onDelete={(id, title) => deleteEntry('educations', id, title)}
+              />
+            )}
+
+            {/* TAB 6: KỸ NĂNG CHUYÊN MÔN */}
+            {tab === 'skills' && (
+              <div className="space-y-5">
+                <div className="border-b border-[#E2E8F0] pb-4">
+                  <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
+                    <Code2 size={17} className="text-[#2563EB]" />
+                    <span>Kỹ năng chuyên môn</span>
+                  </h2>
+                  <p className="mt-1 text-xs text-[#64748B]">
+                    Chọn nhanh các công nghệ và kỹ năng theo nhóm bên dưới hoặc gõ thêm kỹ năng riêng của bạn.
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-2xs">
+                  <TagListInput
+                    values={skills}
+                    onChange={(vals) => updateTagCollectionLocal('skills', vals)}
+                    placeholder="Gõ thêm kỹ năng rồi nhấn Enter hoặc dấu phẩy..."
+                    suggestionGroups={SKILL_SUGGESTION_GROUPS}
+                    suggestionHeading="Chọn nhanh theo nhóm kỹ năng"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* TAB 7: NGÔN NGỮ */}
+            {tab === 'languages' && (
+              <VaultLanguagesTab
+                values={languages}
+                onChange={(vals) => updateTagCollectionLocal('languages', vals)}
+              />
+            )}
+          </section>
+        </div>
       </main>
 
-      {/* Reusable Add/Edit Entry Modal (reusing Modal + CollectionEntryForm) */}
+      {/* Shared Add/Edit Collection Entry Modal */}
       <Modal
         open={Boolean(editingEntry)}
         onClose={() => !savingEntry && setEditingEntry(null)}

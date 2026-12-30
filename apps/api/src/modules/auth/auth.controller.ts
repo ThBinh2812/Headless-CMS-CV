@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  Patch,
   Post,
   Req,
   Res,
@@ -12,12 +11,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthService } from './auth.service';
-import {
-  LoginDto,
-  RefreshTokenDto,
-  RegisterDto,
-  UpdateGithubSettingsDto,
-} from './dto/auth.dto';
+import { LoginDto, RefreshTokenDto, RegisterDto } from './dto/auth.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 
 const REFRESH_COOKIE_NAME = 'cv_refresh_token';
@@ -150,15 +144,5 @@ export class AuthController {
   @Get('sessions')
   sessions(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.getActiveSessions(user.userId);
-  }
-
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard)
-  @Patch('github-settings')
-  updateGithubSettings(
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: UpdateGithubSettingsDto,
-  ) {
-    return this.authService.updateGithubSettings(user.userId, dto);
   }
 }

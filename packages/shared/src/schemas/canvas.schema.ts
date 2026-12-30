@@ -143,10 +143,16 @@ export const CvDocumentStateSchema = z.object({
 });
 export type CvDocumentState = z.infer<typeof CvDocumentStateSchema>;
 
+export const MasterCollectionEntrySourceSchema = z.preprocess(
+  (val) => (val === 'github_mcp' || val === 'github_web' ? 'github' : val),
+  z.enum(['manual', 'github', 'import']).default('manual'),
+);
+export type MasterCollectionEntrySource = z.infer<typeof MasterCollectionEntrySourceSchema>;
+
 export const MasterCollectionEntrySchema = z.object({
   id: z.string().min(1),
   tags: z.array(z.string()).default([]),
-  source: z.enum(['manual', 'github_web', 'github_mcp', 'import']).default('manual'),
+  source: MasterCollectionEntrySourceSchema,
   sourceRef: z.string().optional(),
   fields: z.record(z.any()).default({}),
 });
