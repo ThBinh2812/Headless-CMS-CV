@@ -7,8 +7,6 @@ export interface AuthUser {
   fullName: string;
   avatarUrl: string;
   isGuest?: boolean;
-  githubUsername: string;
-  hasGithubPat: boolean;
 }
 
 interface AuthStore {

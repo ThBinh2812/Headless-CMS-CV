@@ -10,9 +10,8 @@ import { InjectModel } from '@nestjs/mongoose';
 import * as bcrypt from 'bcryptjs';
 import * as crypto from 'crypto';
 import { Model, Types } from 'mongoose';
-import { EncryptionService } from '../../common/encryption.service';
 import { User, UserDocument } from '../users/schemas/user.schema';
-import { LoginDto, RegisterDto, UpdateGithubSettingsDto } from './dto/auth.dto';
+import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { RefreshToken, RefreshTokenDocument } from './schemas/refresh-token.schema';
 
 export interface AuthSessionMeta {
@@ -28,8 +27,11 @@ export class AuthService {
     private readonly refreshTokenModel: Model<RefreshTokenDocument>,
     private readonly jwtService: JwtService,
     private readonly config: ConfigService,
-    private readonly encryption: EncryptionService,
   ) {}
+
+  private sha256(value: string): string {
+    return crypto.createHash('sha256').update(value).digest('hex');
+  }
 
   private parseDurationMs(expr: string, fallbackMs: number): number {
     const m = /^(\d+)([smhd])$/.exec(expr.trim());
@@ -52,8 +54,6 @@ export class AuthService {
       fullName: user.fullName,
       avatarUrl: user.avatarUrl || '',
       isGuest: Boolean(user.isGuest),
-      githubUsername: user.githubIntegration?.username || '',
-      hasGithubPat: Boolean(user.githubIntegration?.encryptedPat),
     };
   }
 
@@ -78,7 +78,7 @@ export class AuthService {
       { secret: refreshSecret, expiresIn: refreshExpiresIn as any },
     );
 
-    const tokenHash = this.encryption.sha256(refreshToken);
+    const tokenHash = this.sha256(refreshToken);
     const expiresAt = new Date(
       Date.now() + this.parseDurationMs(refreshExpiresIn, 7 * 86_400_000),
     );
@@ -220,7 +220,7 @@ export class AuthService {
       throw new UnauthorizedException('Loại token không hợp lệ');
     }
 
-    const tokenHash = this.encryption.sha256(rawRefreshToken);
+    const tokenHash = this.sha256(rawRefreshToken);
     const stored = await this.refreshTokenModel.findOne({ tokenHash });
 
     if (!stored) {
@@ -264,7 +264,7 @@ export class AuthService {
 
   async logout(rawRefreshToken?: string) {
     if (!rawRefreshToken) return { ok: true };
-    const tokenHash = this.encryption.sha256(rawRefreshToken);
+    const tokenHash = this.sha256(rawRefreshToken);
     await this.refreshTokenModel.updateOne(
       { tokenHash, revokedAt: null },
       { $set: { revokedAt: new Date() } },
@@ -304,47 +304,5 @@ export class AuthService {
       createdAt: s.createdAt,
       expiresAt: s.expiresAt,
     }));
-  }
-
-  async updateGithubSettings(userId: string, dto: UpdateGithubSettingsDto) {
-    const user = await this.userModel.findById(userId);
-    if (!user) throw new UnauthorizedException('Người dùng không tồn tại');
-
-    if (dto.username !== undefined) {
-      user.githubIntegration.username = dto.username.trim();
-    }
-    if (dto.personalAccessToken !== undefined) {
-      if (!dto.personalAccessToken.trim()) {
-        user.githubIntegration.encryptedPat = '';
-        user.githubIntegration.iv = '';
-        user.githubIntegration.authTag = '';
-      } else {
-        const enc = this.encryption.encrypt(dto.personalAccessToken.trim());
-        user.githubIntegration.encryptedPat = enc.ciphertext;
-        user.githubIntegration.iv = enc.iv;
-        user.githubIntegration.authTag = enc.authTag;
-      }
-    }
-    await user.save();
-    return this.sanitizeUser(user);
-  }
-
-  async getDecryptedGithubPat(userId: string): Promise<{ username: string; pat?: string }> {
-    const user = await this.userModel.findById(userId);
-    if (!user) return { username: '' };
-    const gh = user.githubIntegration;
-    if (gh?.encryptedPat && gh.iv && gh.authTag) {
-      try {
-        const pat = this.encryption.decrypt({
-          ciphertext: gh.encryptedPat,
-          iv: gh.iv,
-          authTag: gh.authTag,
-        });
-        return { username: gh.username || '', pat };
-      } catch {
-        return { username: gh.username || '' };
-      }
-    }
-    return { username: gh?.username || '' };
   }
 }

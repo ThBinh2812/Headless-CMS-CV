@@ -26,13 +26,3 @@ export class RefreshTokenDto {
   @IsString()
   refreshToken?: string;
 }
-
-export class UpdateGithubSettingsDto {
-  @IsOptional()
-  @IsString()
-  username?: string;
-
-  @IsOptional()
-  @IsString()
-  personalAccessToken?: string;
-}

@@ -29,7 +29,7 @@ export class ProfilesController {
     body: {
       id?: string;
       tags?: string[];
-      source?: 'manual' | 'github_mcp' | 'import';
+      source?: 'manual' | 'github' | 'import';
       sourceRef?: string;
       collectionLabel?: string;
       fields: Record<string, any>;

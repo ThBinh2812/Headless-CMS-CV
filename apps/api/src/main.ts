@@ -27,7 +27,7 @@ async function bootstrap() {
   const swaggerConfig = new DocumentBuilder()
     .setTitle('ModuCV API')
     .setDescription(
-      'ModuCV — Headless CMS & Free-form Canvas CV API (JWT Refresh Token Rotation, Master Profile, GitHub MCP Agent & Playwright A4 PDF Export)',
+      'ModuCV — Headless CMS & Free-form Canvas CV API (JWT Refresh Token Rotation, Master Profile, LangChain ReAct Agent & Playwright Web/PDF Engine)',
     )
     .setVersion('2.0.0')
     .addBearerAuth()

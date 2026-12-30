@@ -2,7 +2,6 @@ import { UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Types } from 'mongoose';
-import { EncryptionService } from '../../common/encryption.service';
 import { AuthService } from './auth.service';
 
 describe('AuthService — Refresh Token Rotation & Reuse Detection', () => {
@@ -13,7 +12,6 @@ describe('AuthService — Refresh Token Rotation & Reuse Detection', () => {
     fullName: 'Dev User',
     avatarUrl: '',
     isGuest: false,
-    githubIntegration: { username: '', encryptedPat: '', iv: '', authTag: '' },
     save: jest.fn(async function (this: any) {
       return this;
     }),
@@ -22,7 +20,6 @@ describe('AuthService — Refresh Token Rotation & Reuse Detection', () => {
   let storedTokens: any[] = [];
   let authService: AuthService;
   let jwtService: JwtService;
-  let encryption: EncryptionService;
 
   beforeEach(() => {
     storedTokens = [];
@@ -31,10 +28,8 @@ describe('AuthService — Refresh Token Rotation & Reuse Detection', () => {
       JWT_REFRESH_SECRET: 'test-refresh-secret',
       JWT_ACCESS_EXPIRES_IN: '15m',
       JWT_REFRESH_EXPIRES_IN: '7d',
-      ENCRYPTION_KEY: 'test-encryption-key-32bytes',
     });
     jwtService = new JwtService();
-    encryption = new EncryptionService(config);
 
     const mockUserModel: any = {
       findOne: jest.fn(async ({ email }) => (email === mockUser.email ? mockUser : null)),
@@ -69,7 +64,6 @@ describe('AuthService — Refresh Token Rotation & Reuse Detection', () => {
       mockRefreshTokenModel,
       jwtService,
       config,
-      encryption,
     );
   });
 

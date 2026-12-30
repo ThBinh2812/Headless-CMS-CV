@@ -403,20 +403,20 @@ export const EditorPage: React.FC = () => {
         </button>
         <div className="max-h-72 divide-y divide-[#F1F5F9] overflow-y-auto rounded-md border border-[#E2E8F0]">
           {versions.map((v) => (
-            <div key={v._id} className="flex items-center justify-between px-3 py-2.5 text-xs">
-              <div>
-                <div className="font-medium text-[#0F172A]">
+            <div key={v._id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-snug text-[#0F172A]">
                   v{v.versionNumber} · {v.commitMessage}
                 </div>
-                <div className="text-[11px] text-[#64748B]">
+                <div className="mt-0.5 text-[11px] text-[#64748B]">
                   {new Date(v.createdAt).toLocaleString('vi-VN')}
                 </div>
               </div>
               <button
                 onClick={() => restoreVersion(v._id)}
-                className="flex items-center gap-1 rounded border border-[#CBD5E1] px-2 py-1 text-[11px] text-[#0F172A] hover:border-[#2563EB] hover:text-[#2563EB]"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#CBD5E1] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#2563EB]"
               >
-                <RotateCcw size={11} /> Khôi phục
+                <RotateCcw size={11} className="shrink-0" /> Khôi phục
               </button>
             </div>
           ))}

@@ -15,26 +15,46 @@ export class ProfilesService {
     private readonly userModel: Model<UserDocument>,
   ) {}
 
+  private normalizeSource(raw?: string): 'manual' | 'github' | 'import' {
+    if (raw === 'github' || raw === 'github_web' || raw === 'github_mcp') return 'github';
+    if (raw === 'import') return 'import';
+    return 'manual';
+  }
+
   async getOrCreate(userId: string): Promise<MasterProfileDocument> {
     const objectId = new Types.ObjectId(userId);
     let profile = await this.profileModel.findOne({ userId: objectId });
-    if (profile) return profile;
+    if (profile) {
+      // Transparently normalize legacy entry sources if present in existing MongoDB docs
+      let migrated = false;
+      for (const col of profile.collections || []) {
+        for (const entry of col.entries || []) {
+          const nextSource = this.normalizeSource((entry as any).source);
+          if ((entry as any).source !== nextSource) {
+            entry.source = nextSource;
+            migrated = true;
+          }
+        }
+      }
+      if (migrated) {
+        profile.markModified('collections');
+        await profile.save();
+      }
+      return profile;
+    }
 
     const user = await this.userModel.findById(objectId);
     const defaultProfile: MasterProfileData = ZodProfileSchema.parse({
       basics: {
-        fullName: user?.fullName || 'Ứng viên mới',
-        headline: 'Full-Stack Software Engineer',
-        summary:
-          'Kỹ sư phần mềm đam mê xây dựng sản phẩm web hiện đại, sạch mã nguồn và giàu trải nghiệm người dùng.',
+        fullName: user?.fullName || '',
+        headline: '',
+        summary: '',
         avatarUrl: user?.avatarUrl || '',
-        location: 'Việt Nam',
+        location: '',
         email: { value: user?.email || '', sensitive: true, maskMode: 'partial' },
         phone: { value: '', sensitive: true, maskMode: 'hide' },
         website: '',
-        github: user?.githubIntegration?.username
-          ? `github.com/${user.githubIntegration.username}`
-          : '',
+        github: '',
         linkedin: '',
       },
       collections: [
@@ -71,7 +91,7 @@ export class ProfilesService {
     entry: {
       id?: string;
       tags?: string[];
-      source?: 'manual' | 'github_web' | 'github_mcp' | 'import';
+      source?: 'manual' | 'github' | 'import';
       sourceRef?: string;
       fields: Record<string, any>;
     },
@@ -91,7 +111,7 @@ export class ProfilesService {
     const normalized = {
       id: entry.id || `entry_${crypto.randomBytes(4).toString('hex')}`,
       tags: entry.tags || [],
-      source: entry.source || ('manual' as const),
+      source: this.normalizeSource(entry.source),
       sourceRef: entry.sourceRef,
       fields: entry.fields,
     };
