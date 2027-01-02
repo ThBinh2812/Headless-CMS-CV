@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { getCvFabricatedItems } from '@cv-cms/shared';
+import { detectCvLanguage, getCvFabricatedItems, getCvLanguageMeta } from '@cv-cms/shared';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   Download,
   FilePlus2,
@@ -22,10 +23,13 @@ import {
 } from 'lucide-react';
 import { AiFabricationNotice } from '../../components/AiFabricationNotice';
 import { BrandLogo } from '../../components/AppNavbar';
+import { LanguageFlagIcon } from '../../components/LanguageFlagIcon';
 import { Modal } from '../../components/Modal';
 import { api } from '../../lib/api';
 import { LoadedCvDocument, useCanvasStore } from '../../stores/canvas.store';
 import { confirmAction } from '../../stores/confirm.store';
+import { useToastStore } from '../../stores/toast.store';
+import { AddBlockModal } from './AddBlockModal';
 import { EditorRightPanel } from './EditorRightPanel';
 import { FreeformCanvas } from './FreeformCanvas';
 import { LayerTreePanel } from './LayerTreePanel';
@@ -46,10 +50,12 @@ export const EditorPage: React.FC = () => {
     dirty,
     saving,
     saveError,
+    translatingScope,
     past,
     future,
     loadDocument,
     saveDocument,
+    swapCvLanguage,
     undo,
     redo,
     setZoom,
@@ -66,6 +72,7 @@ export const EditorPage: React.FC = () => {
     deletePage,
   } = useCanvasStore();
 
+  const showToast = useToastStore((s) => s.show);
   const [loading, setLoading] = useState(true);
   const [showVersions, setShowVersions] = useState(false);
   const [versions, setVersions] = useState<any[]>([]);
@@ -76,6 +83,24 @@ export const EditorPage: React.FC = () => {
     () => (doc ? getCvFabricatedItems(doc.dataStore) : []),
     [doc],
   );
+  const currentCvLang = useMemo(() => detectCvLanguage(doc), [doc]);
+  const currentLangMeta = getCvLanguageMeta(currentCvLang);
+  const nextSwapLang: 'vi' | 'en' = currentCvLang === 'vi' ? 'en' : 'vi';
+  const nextSwapLabel = nextSwapLang === 'en' ? 'Tiếng Anh' : 'Tiếng Việt';
+
+  const handleHeaderLanguageSwap = async () => {
+    const res = await swapCvLanguage(nextSwapLang);
+    if (res.ok) {
+      showToast({
+        variant: 'success',
+        message: res.cached
+          ? `Đã chuyển tức thì CV sang ${nextSwapLabel}.`
+          : `AI đã dịch toàn bộ CV sang ${nextSwapLabel}. Bạn có thể nhấn Ctrl+Z nếu muốn hoàn tác.`,
+      });
+    } else if (res.error) {
+      showToast({ variant: 'warning', message: res.error });
+    }
+  };
 
   useEffect(() => {
     if (!id) return;
@@ -300,6 +325,30 @@ export const EditorPage: React.FC = () => {
             <Share2 size={14} />
           </button>
           <button
+            type="button"
+            onClick={handleHeaderLanguageSwap}
+            disabled={Boolean(translatingScope)}
+            title={`Đang hiển thị ${currentLangMeta.label} — Bấm để chuyển nhanh CV sang ${nextSwapLabel}`}
+            className={`flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-semibold transition ${
+              translatingScope === 'full'
+                ? 'border-[#60A5FA]/50 bg-[#2563EB]/25 text-[#BFDBFE]'
+                : 'border-white/15 bg-white/5 text-white/90 hover:border-[#60A5FA]/60 hover:bg-white/10 hover:text-white'
+            } disabled:opacity-60`}
+          >
+            {translatingScope === 'full' ? (
+              <>
+                <Loader2 size={12} className="animate-spin text-[#93C5FD]" />
+                <span>Đang dịch...</span>
+              </>
+            ) : (
+              <>
+                <LanguageFlagIcon code={currentCvLang} size={15} />
+                <span>{currentLangMeta.shortLabel}</span>
+                <ArrowLeftRight size={11} className="text-[#94A3B8]" />
+              </>
+            )}
+          </button>
+          <button
             onClick={() => handleSave('Lưu chỉnh sửa thủ công')}
             disabled={saving || !dirty}
             title={dirty ? 'Lưu thay đổi (Ctrl+S)' : 'Tất cả thay đổi đã được lưu'}
@@ -494,6 +543,9 @@ export const EditorPage: React.FC = () => {
           </div>
         </div>
       </Modal>
+      {/* ADD BLOCK MODAL (mounted at root so '+' works even when left Layers sidebar is collapsed) */}
+      <AddBlockModal />
+
       {/* PDF PREVIEW & EXPORT MODAL */}
       <PdfExportModal
         open={showPdfModal}

@@ -5,6 +5,7 @@ import {
   buildLayoutOutline,
   CvDocumentState,
   detectFabricatedCvFields,
+  getCareerIndustry,
   PatchOperation,
   PatchOperationSchema,
   validateLayoutSanity,
@@ -199,7 +200,12 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         }
       }
 
+      const industryMeta = getCareerIndustry(fromProfile.basics?.industry);
       return JSON.stringify({
+        careerIndustry: {
+          id: industryMeta.id,
+          label: industryMeta.label,
+        },
         realBasics: fromProfile.basics,
         availableBasicFields: Object.keys(basicsInfo.available),
         missingBasicFields: basicsInfo.missing,

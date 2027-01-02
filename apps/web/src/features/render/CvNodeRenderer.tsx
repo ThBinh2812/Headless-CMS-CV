@@ -2,30 +2,26 @@ import React from 'react';
 import {
   CanvasNode,
   CvDocumentState,
+  CvLanguageCode,
   extractSingleDataPath,
   getBindingPlaceholder,
   getNodeDragPolicy,
   getValueByPath,
+  isNodeTranslatable,
   NodeDragPolicy,
   resolveBindingValue,
   resolveColorToken,
 } from '@cv-cms/shared';
 import {
-  ChevronRight,
-  Copy,
   Github,
   Globe,
-  GripVertical,
   Linkedin,
-  Lock,
   Mail,
   MapPin,
-  MessageSquare,
-  Pencil,
   Phone,
-  Trash2,
 } from 'lucide-react';
 import { FlowDragState } from '../../stores/canvas.store';
+import { NodeFloatingToolbar } from '../editor/NodeFloatingToolbar';
 
 export interface InteractiveCanvasHandlers {
   selectedNodeId: string | null;
@@ -35,10 +31,12 @@ export interface InteractiveCanvasHandlers {
   aiHighlightedNodeIds: string[];
   aiHighlightedPaths: string[];
   aiRenderOrderMap: Record<string, number>;
+  translatingScope: 'full' | string | null;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
   onDoubleClickNode: (nodeId: string) => void;
-  onQuickEditNode: (node: CanvasNode) => void;
+  onAddBlockForNode: (node: CanvasNode) => void;
+  onTranslateNode: (nodeId: string, lang: CvLanguageCode) => void;
   onToggleCopilot: (nodeId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -902,164 +900,26 @@ const InteractiveFlowChild: React.FC<{
         </>
       )}
 
-      {/* Single Active Contextual Floating Toolbar — zero overlap & auto-flips if near top edge */}
+      {/* Single Active Contextual Floating Toolbar — shared across root & nested blocks */}
       {isSelected && !interactive.flowDrag && !isInlineEditing && (
-        <div
-          onMouseDown={(e) => e.stopPropagation()}
-          style={{
-            position: 'absolute',
-            top: flipToolbarInside ? '4px' : isSectionLevel ? '-27px' : '-25px',
-            left: '0px',
-            zIndex: 600,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '4px',
-            padding: '2px 6px',
-            borderRadius: '4px',
-            backgroundColor: '#131B36',
-            color: '#FFFFFF',
-            fontSize: '10px',
-            fontWeight: 600,
-            userSelect: 'none',
-            boxShadow: '0 4px 12px rgba(15,23,42,0.24)',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          {breadcrumbParent && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  interactive.onSelectNode(breadcrumbParent.id);
-                }}
-                title={`Chọn nhóm cha “${breadcrumbParent.name}”`}
-                style={{
-                  background: 'rgba(255,255,255,0.14)',
-                  border: 'none',
-                  borderRadius: '2px',
-                  color: '#93C5FD',
-                  padding: '1px 5px',
-                  fontSize: '9.5px',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                {breadcrumbParent.name}
-              </button>
-              <ChevronRight size={10} style={{ opacity: 0.6 }} />
-            </>
-          )}
-
-          {isDraggableFlow ? (
-            <span
-              onMouseDown={startDirectBorderDrag}
-              title={`Kéo dọc hoặc ngang để sắp xếp “${node.name}”`}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', cursor: 'grab', paddingRight: '2px' }}
-            >
-              <GripVertical size={10} color="#60A5FA" />
-              <span>{node.name}</span>
-            </span>
-          ) : (
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', paddingRight: '2px' }}>
-              {!policy.draggable && policy.code === 'locked' && <Lock size={9} />}
-              <span>{node.name}</span>
-            </span>
-          )}
-
-          {/* Quick Contextual Tools */}
-          <span style={{ width: 1, height: 12, background: 'rgba(255,255,255,0.18)', margin: '0 1px' }} />
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              interactive.onQuickEditNode(node);
-            }}
-            title="Chỉnh sửa nhanh"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              background: 'transparent',
-              border: 'none',
-              color: '#E2E8F0',
-              padding: '2px 3px',
-              borderRadius: '2px',
-              cursor: 'pointer',
-            }}
-          >
-            <Pencil size={10} />
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              interactive.onToggleCopilot(node.id);
-            }}
-            title="Bật/tắt Trợ lý AI cho khối này"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '3px',
-              background: '#2563EB',
-              border: 'none',
-              color: '#FFFFFF',
-              padding: '1px 5px',
-              borderRadius: '3px',
-              fontSize: '9.5px',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
-            <MessageSquare size={9} /> AI
-          </button>
-
-          {canMutate && (
-            <>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  interactive.onDuplicateNode(node.id);
-                }}
-                title="Nhân bản"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#CBD5E1',
-                  padding: '2px 3px',
-                  borderRadius: '2px',
-                  cursor: 'pointer',
-                }}
-              >
-                <Copy size={10} />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  interactive.onDeleteNode(node.id);
-                }}
-                title="Xóa khối"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#FDA4AF',
-                  padding: '2px 3px',
-                  borderRadius: '2px',
-                  cursor: 'pointer',
-                }}
-              >
-                <Trash2 size={10} />
-              </button>
-            </>
-          )}
-        </div>
+        <NodeFloatingToolbar
+          node={node}
+          breadcrumbParent={breadcrumbParent}
+          draggable={isDraggableFlow}
+          locked={!policy.draggable && policy.code === 'locked'}
+          canMutate={canMutate}
+          translatable={canMutate && isNodeTranslatable(doc, node.id)}
+          translating={interactive.translatingScope === node.id}
+          flipBelow={flipToolbarInside}
+          topOffset={isSectionLevel ? '-27px' : '-25px'}
+          onSelectParent={interactive.onSelectNode}
+          onStartDrag={isDraggableFlow ? startDirectBorderDrag : undefined}
+          onAddChildBlock={interactive.onAddBlockForNode}
+          onTranslateNode={interactive.onTranslateNode}
+          onToggleCopilot={interactive.onToggleCopilot}
+          onDuplicateNode={interactive.onDuplicateNode}
+          onDeleteNode={interactive.onDeleteNode}
+        />
       )}
 
       <CvNodeRenderer

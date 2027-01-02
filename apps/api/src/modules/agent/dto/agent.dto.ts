@@ -1,4 +1,4 @@
-import { CvDocumentState } from '@cv-cms/shared';
+import { CvDocumentState, CvLanguageCode } from '@cv-cms/shared';
 
 export type ProgressCallback = (event: {
   step: string;
@@ -44,4 +44,11 @@ export interface CopilotEditDto {
   currentState?: CopilotCurrentState;
   history?: CopilotHistoryItem[];
   autoApply?: boolean;
+}
+
+export interface TranslateCvDto {
+  targetLanguage: CvLanguageCode;
+  scope: 'full' | 'node';
+  nodeId?: string;
+  currentState?: CopilotCurrentState;
 }

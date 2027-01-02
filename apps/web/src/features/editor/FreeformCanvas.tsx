@@ -3,15 +3,19 @@ import {
   canDropIntoContainer,
   CanvasNode,
   CanvasPage,
+  CvLanguageCode,
   extractSingleDataPath,
+  getCvLanguageMeta,
   getNodeDragPolicy,
+  isNodeTranslatable,
   NodeDragPolicy,
   PAGE_DIMENSIONS,
 } from '@cv-cms/shared';
-import { Copy, GripVertical, Lock, MessageSquare, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { GripVertical, Sparkles } from 'lucide-react';
 import { FlowDropInstruction, useCanvasStore } from '../../stores/canvas.store';
 import { useToastStore } from '../../stores/toast.store';
 import { CvNodeRenderer, InteractiveCanvasHandlers } from '../render/CvNodeRenderer';
+import { NodeFloatingToolbar } from './NodeFloatingToolbar';
 
 interface SnapGuide {
   orientation: 'v' | 'h';
@@ -37,11 +41,13 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
     aiRenderOrderMap,
     aiRenderActive,
     aiLayoutTransitionTick,
+    translatingScope,
     setSelectedNode,
     setHoveredNode,
     setActivePage,
-    setRightPanelTab,
+    openAddBlockForNode,
     toggleCopilotForNode,
+    translateNode,
     setFlowDrag,
     updateNodeFrame,
     updateNodeFields,
@@ -144,14 +150,21 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
     });
   };
 
-  const handleQuickEditNode = (node: CanvasNode) => {
-    if (node.type === 'Heading' || node.type === 'Text') {
-      if (!node.frame.locked) {
-        setEditingNodeId(node.id);
-      }
-    } else {
-      setSelectedNode(node.id);
-      setRightPanelTab('inspector');
+  const handleAddBlockForNode = (node: CanvasNode) => {
+    openAddBlockForNode(node.id);
+  };
+
+  const handleTranslateNode = async (nodeId: string, lang: CvLanguageCode) => {
+    const targetLabel = getCvLanguageMeta(lang).label;
+    const nodeName = doc.nodes[nodeId]?.name || 'khối đang chọn';
+    const res = await translateNode(nodeId, lang);
+    if (res.ok) {
+      showToast({
+        variant: 'success',
+        message: `Đã dịch “${nodeName}” sang ${targetLabel}. Nhấn Ctrl+Z để hoàn tác nếu cần.`,
+      });
+    } else if (res.error) {
+      showToast({ variant: 'warning', message: res.error });
     }
   };
 
@@ -516,6 +529,7 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
     aiHighlightedNodeIds,
     aiHighlightedPaths,
     aiRenderOrderMap,
+    translatingScope,
     onSelectNode: (nid) => {
       setActivePage(page.id);
       setSelectedNode(nid);
@@ -527,7 +541,8 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
         setEditingNodeId(nid);
       }
     },
-    onQuickEditNode: handleQuickEditNode,
+    onAddBlockForNode: handleAddBlockForNode,
+    onTranslateNode: handleTranslateNode,
     onToggleCopilot: (nid) => toggleCopilotForNode(nid),
     onDuplicateNode: (nid) => duplicateNode(nid),
     onDeleteNode: (nid) => deleteNode(nid),
@@ -788,122 +803,29 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
                   </>
                 )}
 
-                {/* Contextual Floating Toolbar — always visible above the block even at y = 0 */}
+                {/* Contextual Floating Toolbar — shared across root & nested blocks */}
                 {!isFreeformDragging && (
-                  <div
-                    onMouseDown={(e) => e.stopPropagation()}
-                    style={{
-                      position: 'absolute',
-                      top: '-30px',
-                      left: '0px',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '3px 7px',
-                      borderRadius: '4px',
-                      backgroundColor: '#131B36',
-                      color: '#FFFFFF',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      whiteSpace: 'nowrap',
-                      boxShadow: '0 4px 12px rgba(15,23,42,0.25)',
-                      pointerEvents: 'auto',
-                    }}
-                  >
-                    <span
-                      onMouseDown={(e) =>
-                        startFreeformDrag(e, selectedRootNode, rootDomMap.current[selectedRootNode.id])
-                      }
-                      title="Nắm kéo di chuyển"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        cursor: selectedRootNode.frame.locked ? 'not-allowed' : 'grab',
-                      }}
-                    >
-                      {selectedRootNode.frame.locked ? (
-                        <Lock size={10} color="#FBBF24" />
-                      ) : (
-                        <GripVertical size={11} color="#60A5FA" />
-                      )}
-                      <span>{selectedRootNode.name}</span>
-                    </span>
-
-                    <span style={{ width: 1, height: 12, background: 'rgba(255,255,255,0.2)' }} />
-
-                    <button
-                      type="button"
-                      onClick={() => handleQuickEditNode(selectedRootNode)}
-                      title="Chỉnh sửa nhanh"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#E2E8F0',
-                        padding: '2px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Pencil size={11} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => toggleCopilotForNode(selectedRootNode.id)}
-                      title="Bật/tắt Trợ lý AI cho khối này"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '3px',
-                        background: '#2563EB',
-                        border: 'none',
-                        color: '#FFFFFF',
-                        padding: '1px 6px',
-                        borderRadius: '3px',
-                        fontSize: '10px',
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <MessageSquare size={10} /> AI
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => duplicateNode(selectedRootNode.id)}
-                      title="Nhân bản"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#CBD5E1',
-                        padding: '2px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Copy size={11} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => deleteNode(selectedRootNode.id)}
-                      title="Xóa khối"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#FDA4AF',
-                        padding: '2px',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <Trash2 size={11} />
-                    </button>
-                  </div>
+                  <NodeFloatingToolbar
+                    node={selectedRootNode}
+                    draggable={!selectedRootNode.frame.locked}
+                    locked={selectedRootNode.frame.locked}
+                    canMutate={true}
+                    translatable={isNodeTranslatable(doc, selectedRootNode.id)}
+                    translating={translatingScope === selectedRootNode.id}
+                    topOffset="-30px"
+                    onStartDrag={(e) =>
+                      startFreeformDrag(
+                        e,
+                        selectedRootNode,
+                        rootDomMap.current[selectedRootNode.id],
+                      )
+                    }
+                    onAddChildBlock={handleAddBlockForNode}
+                    onTranslateNode={handleTranslateNode}
+                    onToggleCopilot={toggleCopilotForNode}
+                    onDuplicateNode={duplicateNode}
+                    onDeleteNode={deleteNode}
+                  />
                 )}
 
                 {/* 8 Unclipped Resize Handles */}
