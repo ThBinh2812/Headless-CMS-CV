@@ -3,6 +3,8 @@ import React, { useLayoutEffect, useRef } from 'react';
 interface AutoGrowTextareaProps {
   value: string;
   onChange: (value: string) => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
   placeholder?: string;
   minHeight?: number;
   className?: string;
@@ -15,6 +17,8 @@ interface AutoGrowTextareaProps {
 export const AutoGrowTextarea: React.FC<AutoGrowTextareaProps> = ({
   value,
   onChange,
+  onFocus,
+  onBlur,
   placeholder,
   minHeight = 68,
   className = '',
@@ -34,6 +38,8 @@ export const AutoGrowTextarea: React.FC<AutoGrowTextareaProps> = ({
       rows={2}
       value={value}
       placeholder={placeholder}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onChange={(e) => onChange(e.target.value)}
       className={`w-full resize-none overflow-hidden rounded-md border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs leading-relaxed text-[#0F172A] focus:border-[#2563EB] focus:outline-none ${className}`}
     />

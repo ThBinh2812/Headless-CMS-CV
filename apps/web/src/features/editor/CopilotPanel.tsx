@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AiFabricatedItem,
   BLOCK_PRESETS,
   CanvasNode,
   getBindingDisplayLabel,
@@ -11,7 +12,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Info,
   Loader2,
   Send,
   Sparkles,
@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { AgentProgressCard } from '../../components/AgentProgressCard';
+import { AiFabricationNotice } from '../../components/AiFabricationNotice';
 import { FormattedMessage } from '../../components/FormattedMessage';
 import { API_BASE_URL, getAccessToken } from '../../lib/api';
 import { useCanvasStore } from '../../stores/canvas.store';
@@ -34,7 +35,10 @@ const STARTER_PROMPTS = [
 function getProposalCardTitle(ops: PatchOperation[]): string {
   const hasBlueprint = ops.some((o) => o.op === 'apply_layout_blueprint');
   const dataCount = ops.filter(
-    (o) => o.op === 'update_data_store' && o.path !== '_sampleCollections',
+    (o) =>
+      o.op === 'update_data_store' &&
+      o.path !== '_sampleCollections' &&
+      o.path !== '_aiFabricatedFields',
   ).length;
   const hasTheme = ops.some((o) => o.op === 'update_theme');
   const hasAdd = ops.some((o) => o.op === 'add_node' || o.op === 'add_block_preset');
@@ -63,7 +67,7 @@ function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): s
           ? '2 cột Sidebar'
           : op.blueprint === 'two-column-balanced'
             ? '2 cột sáng cân bằng'
-            : '1 cột chuẩn ATS'
+            : '1 cột cổ điển'
       }`;
     case 'add_block_preset': {
       const preset = BLOCK_PRESETS.find((p) => p.id === op.presetId);
@@ -74,10 +78,12 @@ function formatOpLabel(op: PatchOperation, nodes: Record<string, CanvasNode>): s
         op.targetParentId ? getNodeName(op.targetParentId) : 'Trang chính'
       }`;
     case 'update_data_store':
-      if (op.path === '_sampleCollections') return null;
+      if (op.path === '_sampleCollections' || op.path === '_aiFabricatedFields') return null;
       return `Cập nhật ${getBindingDisplayLabel(op.path)}`;
     case 'update_theme':
       return 'Đổi bảng màu / phông chữ';
+    case 'update_target_job':
+      return 'Lưu ngữ cảnh mô tả công việc (JD)';
     case 'update_node':
       return `Chỉnh sửa ${getNodeName(op.nodeId)}`;
     case 'move_resize_node':
@@ -99,6 +105,7 @@ interface CopilotMessage {
   versionSummary?: string;
   operations?: PatchOperation[];
   sampleCollections?: string[];
+  fabricatedFields?: AiFabricatedItem[];
   savedVersion?: number;
   status?: 'pending' | 'applying' | 'accepted' | 'rejected';
 }
@@ -330,6 +337,9 @@ export const CopilotPanel: React.FC = () => {
                 sampleCollections: Array.isArray(payload.sampleCollections)
                   ? payload.sampleCollections
                   : [],
+                fabricatedFields: Array.isArray(payload.fabricatedFields)
+                  ? payload.fabricatedFields
+                  : [],
                 savedVersion: payload.saved?.version,
                 status: ops.length > 0 ? 'pending' : undefined,
               },
@@ -420,20 +430,18 @@ export const CopilotPanel: React.FC = () => {
                 </div>
               )}
 
-              {m.sampleCollections && m.sampleCollections.length > 0 && (
-                <div className="mt-2.5 flex items-start gap-1.5 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-2 text-[10.5px] leading-snug text-[#92400E]">
-                  <Info size={13} className="mt-0.5 shrink-0 text-[#D97706]" />
-                  <span>
-                    Đã điền mẫu sẵn:{' '}
-                    <strong>
-                      {m.sampleCollections
-                        .map((c) => REPEATER_SOURCE_META[c as RepeaterDataSource]?.label || c)
-                        .join(', ')}
-                    </strong>
-                    . Bạn có thể bấm trực tiếp trên CV để sửa.
-                  </span>
-                </div>
-              )}
+              {(() => {
+                const noticeItems: AiFabricatedItem[] =
+                  m.fabricatedFields && m.fabricatedFields.length > 0
+                    ? m.fabricatedFields
+                    : (m.sampleCollections || []).map((c) => ({
+                        path: c,
+                        label: REPEATER_SOURCE_META[c as RepeaterDataSource]?.label || c,
+                        kind: 'sample_list' as const,
+                        note: 'Đã điền nội dung mẫu sẵn vì Hồ sơ gốc đang trống — bấm trực tiếp trên CV để sửa.',
+                      }));
+                return <AiFabricationNotice items={noticeItems} variant="card" />;
+              })()}
 
               {/* Clean Proposal Preview Card */}
               {m.operations && m.operations.length > 0 && (

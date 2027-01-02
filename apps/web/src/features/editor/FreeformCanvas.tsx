@@ -8,7 +8,7 @@ import {
   NodeDragPolicy,
   PAGE_DIMENSIONS,
 } from '@cv-cms/shared';
-import { Copy, GripVertical, Lock, MessageSquare, Pencil, Trash2 } from 'lucide-react';
+import { Copy, GripVertical, Lock, MessageSquare, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { FlowDropInstruction, useCanvasStore } from '../../stores/canvas.store';
 import { useToastStore } from '../../stores/toast.store';
 import { CvNodeRenderer, InteractiveCanvasHandlers } from '../render/CvNodeRenderer';
@@ -34,6 +34,8 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
     flowDrag,
     aiHighlightedNodeIds,
     aiHighlightedPaths,
+    aiRenderOrderMap,
+    aiRenderActive,
     aiLayoutTransitionTick,
     setSelectedNode,
     setHoveredNode,
@@ -513,6 +515,7 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
     flowDrag,
     aiHighlightedNodeIds,
     aiHighlightedPaths,
+    aiRenderOrderMap,
     onSelectNode: (nid) => {
       setActivePage(page.id);
       setSelectedNode(nid);
@@ -546,9 +549,17 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
   return (
     <div className="flex flex-col items-center gap-2 pt-3">
       <div className="flex w-full items-center justify-between px-0.5 text-[11px] text-[#64748B]">
-        <span className={isPageActive ? 'font-semibold text-[#0F172A]' : ''}>
-          {page.name} · {doc.theme.pageSize}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className={isPageActive ? 'font-semibold text-[#0F172A]' : ''}>
+            {page.name} · {doc.theme.pageSize}
+          </span>
+          {aiRenderActive && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[10px] font-medium text-[#1D4ED8] ring-1 ring-[#BFDBFE]">
+              <Sparkles size={10} className="animate-pulse" />
+              Đang render bố cục AI...
+            </span>
+          )}
+        </div>
         <span className="font-mono text-[10px]">
           {dims.width}×{dims.height}px
         </span>
@@ -619,34 +630,53 @@ export const FreeformCanvas: React.FC<{ page: CanvasPage }> = ({ page }) => {
               />
             )}
 
-            {sortedNodes.map((node) => (
+            {aiRenderActive && (
               <div
-                key={node.id}
-                ref={(el) => {
-                  rootDomMap.current[node.id] = el;
-                }}
-                onMouseDown={(e) => startFreeformDrag(e, node, rootDomMap.current[node.id])}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  interactiveHandlers.onDoubleClickNode(node.id);
-                }}
-                style={{
-                  position: 'absolute',
-                  left: `${node.frame.x}px`,
-                  top: `${node.frame.y}px`,
-                  width: `${node.frame.width}px`,
-                  height: node.frame.height === 'auto' ? 'auto' : `${node.frame.height}px`,
-                  transform: node.frame.rotation ? `rotate(${node.frame.rotation}deg)` : undefined,
-                  zIndex: node.frame.zIndex ?? 1,
-                  cursor: node.frame.locked ? 'not-allowed' : 'default',
-                }}
-                className={`select-none ${
-                  selectedNodeId !== node.id ? 'hover:outline hover:outline-1 hover:outline-[#2563EB]/45' : ''
-                }`}
-              >
-                <CvNodeRenderer nodeId={node.id} doc={doc} interactive={interactiveHandlers} />
-              </div>
-            ))}
+                key={`scanline-${aiLayoutTransitionTick}`}
+                className="ai-render-scanline"
+                aria-hidden="true"
+              />
+            )}
+
+            {sortedNodes.map((node) => {
+              const rootRenderOrder = aiRenderOrderMap[node.id];
+              const animateRootBlock = rootRenderOrder !== undefined;
+              return (
+                <div
+                  key={node.id}
+                  ref={(el) => {
+                    rootDomMap.current[node.id] = el;
+                  }}
+                  onMouseDown={(e) => startFreeformDrag(e, node, rootDomMap.current[node.id])}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    interactiveHandlers.onDoubleClickNode(node.id);
+                  }}
+                  style={{
+                    ...(animateRootBlock
+                      ? ({
+                          '--ai-delay': `${Math.min(rootRenderOrder * 44, 960)}ms`,
+                        } as React.CSSProperties)
+                      : undefined),
+                    position: 'absolute',
+                    left: `${node.frame.x}px`,
+                    top: `${node.frame.y}px`,
+                    width: `${node.frame.width}px`,
+                    height: node.frame.height === 'auto' ? 'auto' : `${node.frame.height}px`,
+                    transform: node.frame.rotation ? `rotate(${node.frame.rotation}deg)` : undefined,
+                    zIndex: node.frame.zIndex ?? 1,
+                    cursor: node.frame.locked ? 'not-allowed' : 'default',
+                  }}
+                  className={`select-none ${animateRootBlock ? 'ai-block-render ' : ''}${
+                    selectedNodeId !== node.id
+                      ? 'hover:outline hover:outline-1 hover:outline-[#2563EB]/45'
+                      : ''
+                  }`}
+                >
+                  <CvNodeRenderer nodeId={node.id} doc={doc} interactive={interactiveHandlers} />
+                </div>
+              );
+            })}
 
             {/* Smart alignment snap guides */}
             {guides.map((g, idx) =>

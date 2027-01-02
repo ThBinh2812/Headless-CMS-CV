@@ -5,6 +5,7 @@ import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import {
   buildLayoutOutline,
   CvDocumentState,
+  detectFabricatedCvFields,
   LayoutBlueprintId,
   PatchOperation,
 } from '@cv-cms/shared';
@@ -254,11 +255,15 @@ If contributorCommits (commits authored by the candidate) are provided, focus bu
     };
 
     let effectiveJdText = (payload.jdText || '').trim();
+    let effectiveJobTitle = (payload.jobTitle || '').trim();
+    let effectiveCompany = (payload.company || '').trim();
     if (!effectiveJdText && payload.jdUrl?.trim()) {
       emit('read_jd_url', `Đang mở trình duyệt Playwright đọc nội dung JD từ ${payload.jdUrl.trim()}...`);
       const page = await this.webReader.readWebPage(payload.jdUrl.trim(), signal);
-      effectiveJdText = `${page.title}\n\n${page.text}`;
-      emit('read_jd_done', `Đã trích xuất nội dung JD (${page.charCount} ký tự sạch).`);
+      effectiveJdText = page.text;
+      if (!effectiveJobTitle && page.extractedJobTitle) effectiveJobTitle = page.extractedJobTitle;
+      if (!effectiveCompany && page.extractedCompany) effectiveCompany = page.extractedCompany;
+      emit('read_jd_done', `Đã trích xuất nội dung JD gọn sạch (${page.charCount} ký tự).`);
     }
 
     if (!effectiveJdText) {
@@ -291,41 +296,53 @@ If contributorCommits (commits authored by the candidate) are provided, focus bu
     );
 
     if (signal?.aborted) throw new Error('Request aborted by client');
-    emit('analyze_jd', 'LangChain AI đang phân tích JD, chấm điểm ATS và tối ưu nội dung CV...');
+    emit('analyze_jd', 'AI đang phân tích JD và tổng hợp nội dung CV phù hợp...');
     const tailored = await this.tailorDataStoreForJd(
       baseDataStore,
       emptyInProfile,
       effectiveJdText,
-      payload.jobTitle,
-      payload.company,
+      effectiveJobTitle,
+      effectiveCompany,
       payload.language || 'vi',
       payload.additionalNotes,
       signal,
     );
     if (signal?.aborted) throw new Error('Request aborted by client');
 
-    emit('compose_canvas', 'Dựng trang CV A4 và liên kết dữ liệu...');
-    const title = payload.jobTitle?.trim()
-      ? `CV ${payload.jobTitle.trim()}${payload.company ? ` — ${payload.company.trim()}` : ''}`
+    const chosenTemplateSlug =
+      !payload.templateSlug || payload.templateSlug === 'auto'
+        ? tailored.recommendedTemplateSlug || 'modern-sidebar'
+        : payload.templateSlug;
+
+    emit('compose_canvas', 'Dựng trang CV A4 và kiểm tra minh bạch dữ liệu...');
+    const audit = detectFabricatedCvFields(
+      baseDataStore,
+      tailored.dataStore,
+      tailored.fabricatedNotes,
+      tailored.sampleCollections,
+    );
+
+    const title = effectiveJobTitle
+      ? `CV ${effectiveJobTitle}${effectiveCompany ? ` — ${effectiveCompany}` : ''}`
       : `CV ${tailored.inferredJobTitle || 'Ứng tuyển'} (${new Date().toLocaleDateString('vi-VN')})`;
 
     const cv = await this.cvsService.create(userId, {
       title,
-      templateSlug: payload.templateSlug || 'modern-sidebar',
+      templateSlug: chosenTemplateSlug,
       hydrateFromProfile: false,
       dataStoreOverride: {
         ...tailored.dataStore,
-        _sampleCollections: tailored.sampleCollections,
+        _sampleCollections: audit.sampleCollections,
+        _aiFabricatedFields: audit.fabricatedFields,
       },
       targetJob: {
-        title: payload.jobTitle || tailored.inferredJobTitle || '',
-        company: payload.company || '',
+        title: effectiveJobTitle || tailored.inferredJobTitle || '',
+        company: effectiveCompany || '',
         rawJd: effectiveJdText,
-        extractedKeywords: tailored.extractedKeywords,
-        matchedKeywords: tailored.matchedKeywords,
-        missingKeywords: tailored.missingKeywords,
-        atsScore: tailored.atsScore,
-        notes: tailored.atsFeedback,
+        extractedKeywords: [],
+        matchedKeywords: [],
+        missingKeywords: [],
+        notes: tailored.summaryNote || '',
       },
     });
 
@@ -337,25 +354,26 @@ If contributorCommits (commits authored by the candidate) are provided, focus bu
       steps,
       resultSummary: {
         cvId: cv._id.toString(),
-        atsScore: tailored.atsScore,
+        templateSlug: chosenTemplateSlug,
+        fabricatedCount: audit.fabricatedFields.length,
         scannedRepos: scannedRepos.map((s) => s.repo),
       },
     });
 
-    emit('done', `Đã tạo CV hoàn chỉnh với điểm ATS ước tính ${tailored.atsScore}/100!`, {
-      cvId: cv._id.toString(),
-      atsScore: tailored.atsScore,
-    });
+    emit(
+      'done',
+      audit.fabricatedFields.length > 0
+        ? `Đã dựng xong CV (${audit.fabricatedFields.length} mục mẫu được đánh dấu để bạn rà soát)!`
+        : 'Đã dựng xong bản CV hoàn chỉnh từ Hồ sơ gốc!',
+      {
+        cvId: cv._id.toString(),
+        fabricatedCount: audit.fabricatedFields.length,
+      },
+    );
 
     return {
       cv,
-      atsReport: {
-        score: tailored.atsScore,
-        extractedKeywords: tailored.extractedKeywords,
-        matchedKeywords: tailored.matchedKeywords,
-        missingKeywords: tailored.missingKeywords,
-        feedback: tailored.atsFeedback,
-      },
+      fabricatedFields: audit.fabricatedFields,
       scannedRepos,
       steps,
       llmMode: this.llm.isConfigured() ? 'langchain_react_agent' : 'fallback_offline',
@@ -376,32 +394,34 @@ If contributorCommits (commits authored by the candidate) are provided, focus bu
       try {
         const res = await this.llm.invokeJson<{
           inferredJobTitle: string;
-          extractedKeywords: string[];
-          matchedKeywords: string[];
-          missingKeywords: string[];
-          atsScore: number;
-          atsFeedback: string;
+          recommendedTemplateSlug?: 'modern-sidebar' | 'ats-clean-executive' | 'two-column-balanced';
+          summaryNote?: string;
+          fabricatedNotes?: string[];
           dataStore: Record<string, any>;
         }>(
-          `You are an elite Career Coach and ATS Resume Architect.
-Given a candidate's Master Profile dataStore and a Job Description (JD), produce a tailored CV dataStore in ${language === 'en' ? 'English' : 'Vietnamese'}.
+          `You are an elite Career Coach and Resume Architect.
+Given a candidate's Master Profile dataStore and a Job Description (JD), produce a polished, JD-tailored CV dataStore in ${language === 'en' ? 'English' : 'Vietnamese'}.
 Rules:
 1. For fields/collections that ALREADY exist in candidateMasterProfile, stay 100% truthful and tailor/prioritize phrasing for the JD.
-2. For collections listed in emptyInProfile (missing from user's vault, e.g. Guest account), generate realistic, domain-accurate sample entries matching the JD so the CV is immediately complete for editing.
-3. Preserve sensitive fields format: { "value": "...", "sensitive": true, "maskMode": "partial"|"hide" }.
+2. NEVER invent fake contact/identity info (phone numbers like +84900000000, fake emails, fake GitHub/LinkedIn/website URLs, or fake home addresses) if empty in candidateMasterProfile — leave them as empty strings "" so the canvas shows clean subtle placeholders.
+3. For professional content missing from candidateMasterProfile (headline, summary, skills, languages, or collections in emptyInProfile such as Guest accounts), generate realistic, domain-accurate sample entries matching the JD so the rendered CV looks immediately complete and easy to edit.
+4. ALWAYS list every invented/sample section, suggested skill, or estimated metric clearly in "fabricatedNotes" (concise Vietnamese bullet strings, NO technical variable names) so the user knows exactly what to review and edit.
+5. Preserve sensitive fields format: { "value": "...", "sensitive": true, "maskMode": "partial"|"hide" }.
+6. Recommend the best layout blueprint in recommendedTemplateSlug:
+   - "ats-clean-executive" for enterprise/banking/ERP/classic single-column roles
+   - "two-column-balanced" for BA/product/design/marketing/operations roles
+   - "modern-sidebar" for software engineering/IT/tech roles
 Return STRICT valid JSON:
 {
   "inferredJobTitle": "string",
-  "extractedKeywords": ["string"],
-  "matchedKeywords": ["string"],
-  "missingKeywords": ["string"],
-  "atsScore": 0-100,
-  "atsFeedback": "short actionable feedback",
+  "recommendedTemplateSlug": "modern-sidebar" | "ats-clean-executive" | "two-column-balanced",
+  "summaryNote": "1-2 câu ngắn bằng tiếng Việt tóm tắt hướng dựng CV",
+  "fabricatedNotes": ["Ghi chú ngắn tiếng Việt cho từng mục/thông tin AI tự tạo mẫu hoặc ước lượng"],
   "dataStore": {
     "basics": { "fullName", "headline", "summary", "location", "email", "phone", "github", "linkedin", "website" },
     "skills": ["prioritized skills"],
     "languages": ["..."],
-    "experiences": [{ "id", "role", "company", "period", "bullets": ["STAR bullets"] }],
+    "experiences": [{ "id", "role", "company", "period", "bullets": ["concise impact bullets"] }],
     "projects": [{ "id", "name", "techStack", "period", "bullets": ["impact bullets"] }],
     "educations": [{ "id", "degree", "school", "period", "details" }]
   }
@@ -409,7 +429,7 @@ Return STRICT valid JSON:
           JSON.stringify({
             jobTitle,
             company,
-            jdText: jdText.slice(0, 5000),
+            jdText: jdText.slice(0, 4000),
             additionalNotes,
             emptyInProfile,
             candidateMasterProfile: baseDataStore,
@@ -421,13 +441,16 @@ Return STRICT valid JSON:
           const sampleCollections = emptyInProfile.filter(
             (col) => Array.isArray(res.dataStore[col]) && res.dataStore[col].length > 0,
           );
+          const validSlugs = ['modern-sidebar', 'ats-clean-executive', 'two-column-balanced'];
+          const recommendedTemplateSlug =
+            res.recommendedTemplateSlug && validSlugs.includes(res.recommendedTemplateSlug)
+              ? res.recommendedTemplateSlug
+              : this.pickTemplateByJdHeuristic(jdText, jobTitle);
           return {
             inferredJobTitle: res.inferredJobTitle || jobTitle || '',
-            extractedKeywords: res.extractedKeywords || [],
-            matchedKeywords: res.matchedKeywords || [],
-            missingKeywords: res.missingKeywords || [],
-            atsScore: typeof res.atsScore === 'number' ? res.atsScore : 82,
-            atsFeedback: res.atsFeedback || '',
+            recommendedTemplateSlug,
+            summaryNote: res.summaryNote || '',
+            fabricatedNotes: Array.isArray(res.fabricatedNotes) ? res.fabricatedNotes : [],
             sampleCollections,
             dataStore: {
               ...baseDataStore,
@@ -447,27 +470,16 @@ Return STRICT valid JSON:
       'Python', 'FastAPI', 'Java', 'Spring Boot', 'Go', 'Playwright', 'Tailwind', 'LangChain',
     ];
     const jdLower = jdText.toLowerCase();
-    const extractedKeywords = techDictionary.filter((k) => jdLower.includes(k.toLowerCase()));
-    const profileStr = JSON.stringify(baseDataStore).toLowerCase();
-    const matchedKeywords = extractedKeywords.filter((k) => profileStr.includes(k.toLowerCase()));
-    const missingKeywords = extractedKeywords.filter((k) => !profileStr.includes(k.toLowerCase()));
-
-    const atsScore =
-      extractedKeywords.length > 0
-        ? Math.min(95, Math.round(45 + (matchedKeywords.length / extractedKeywords.length) * 50))
-        : 78;
-
+    const matchedFromJd = techDictionary.filter((k) => jdLower.includes(k.toLowerCase()));
     const existingSkills: string[] = Array.isArray(baseDataStore.skills) ? baseDataStore.skills : [];
-    const prioritizedSkills = Array.from(new Set([...matchedKeywords, ...existingSkills]));
+    const prioritizedSkills = Array.from(new Set([...matchedFromJd, ...existingSkills]));
 
     return {
       inferredJobTitle: jobTitle || 'Software Engineer',
-      extractedKeywords,
-      matchedKeywords,
-      missingKeywords,
-      atsScore,
-      atsFeedback:
-        'Chưa cấu hình LLM_API_KEY trong apps/api/.env. Thêm API key để bật LangChain AI tối ưu nội dung chuyên sâu.',
+      recommendedTemplateSlug: this.pickTemplateByJdHeuristic(jdText, jobTitle),
+      summaryNote:
+        'Chưa cấu hình LLM_API_KEY trong apps/api/.env. Thêm API key để bật AI tối ưu nội dung chuyên sâu.',
+      fabricatedNotes: [],
       sampleCollections: emptyInProfile,
       dataStore: {
         ...baseDataStore,
@@ -638,6 +650,7 @@ Return STRICT valid JSON:
         savedVersion: saved?.version,
         autoApplied: Boolean(payload.autoApply),
         sampleCollections: proposal?.sampleCollections || [],
+        fabricatedCount: proposal?.fabricatedFields?.length || 0,
       },
     });
 
@@ -647,11 +660,26 @@ Return STRICT valid JSON:
       operations,
       steps,
       sampleCollections: proposal?.sampleCollections || [],
+      fabricatedFields: proposal?.fabricatedFields || [],
       saved,
       applied: Boolean(payload.autoApply && operations.length > 0),
       cv: updatedDoc,
       llmMode: this.llm.isConfigured() ? 'langchain_react_agent' : 'fallback_offline',
     };
+  }
+
+  private pickTemplateByJdHeuristic(
+    jdText: string,
+    jobTitle?: string,
+  ): 'modern-sidebar' | 'ats-clean-executive' | 'two-column-balanced' {
+    const sample = `${jobTitle || ''} ${jdText}`.toLowerCase();
+    if (/(erp|sap|ngân hàng|bank|finance|kế toán|executive|enterprise|quản trị)/.test(sample)) {
+      return 'ats-clean-executive';
+    }
+    if (/(business analyst|\bba\b|product|marketing|design|ui\/ux|hr|nhân sự)/.test(sample)) {
+      return 'two-column-balanced';
+    }
+    return 'modern-sidebar';
   }
 
   private looksLikeCreateCvRequest(instruction: string): boolean {
@@ -720,12 +748,32 @@ Return STRICT valid JSON:
       });
     }
 
+    const fabricatedFields = sampleCollections.map((col) => ({
+      path: col,
+      label:
+        col === 'experiences'
+          ? 'Kinh nghiệm làm việc'
+          : col === 'projects'
+            ? 'Dự án nổi bật'
+            : 'Học vấn',
+      kind: 'sample_list' as const,
+      note: 'Hồ sơ gốc chưa có mục này — hệ thống đã giữ sẵn dữ liệu mẫu để bạn bấm vào sửa trực tiếp.',
+    }));
+    if (fabricatedFields.length > 0) {
+      ops.push({
+        op: 'update_data_store',
+        path: '_aiFabricatedFields',
+        value: fabricatedFields,
+      });
+    }
+
     return {
       explanation:
         'Đã dựng lại khung CV hoàn chỉnh bằng thông tin cá nhân hiện có trong Hồ sơ gốc và điền sẵn nội dung mẫu cho các mục còn trống.',
       versionSummary: 'Dựng khung CV mới từ Hồ sơ gốc kèm mẫu',
       operations: ops,
       sampleCollections,
+      fabricatedFields,
     };
   }
 
@@ -747,6 +795,7 @@ Return STRICT valid JSON:
         versionSummary: buildDefaultVersionSummary([{ op: 'apply_layout_blueprint', blueprint }]),
         operations: [{ op: 'apply_layout_blueprint', blueprint }],
         sampleCollections: [],
+        fabricatedFields: [],
       };
     }
 
@@ -759,6 +808,7 @@ Return STRICT valid JSON:
           { op: 'update_theme', tokens: { colors: { primary: '#064E3B', accent: '#059669' } } },
         ],
         sampleCollections: [],
+        fabricatedFields: [],
       };
     }
 
@@ -775,6 +825,7 @@ Return STRICT valid JSON:
           },
         ],
         sampleCollections: [],
+        fabricatedFields: [],
       };
     }
 
@@ -784,6 +835,7 @@ Return STRICT valid JSON:
       versionSummary: '',
       operations: [],
       sampleCollections: [],
+      fabricatedFields: [],
     };
   }
 }

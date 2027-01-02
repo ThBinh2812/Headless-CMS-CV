@@ -10,6 +10,7 @@ import {
   isInsideRepeater,
   NodeType,
   PatchOperation,
+  removeFabricatedItemByPath,
   REPEATER_SOURCE_META,
   RepeaterDataSource,
   setValueByPath,
@@ -62,10 +63,13 @@ interface CanvasStore {
   copilotFocusTick: number;
   aiHighlightedNodeIds: string[];
   aiHighlightedPaths: string[];
+  aiRenderOrderMap: Record<string, number>;
+  aiRenderActive: boolean;
   aiLayoutTransitionTick: number;
   zoom: number;
   showGrid: boolean;
   dirty: boolean;
+  savedFingerprint: string;
   saving: boolean;
   saveError: string | null;
   past: LoadedCvDocument[];
@@ -81,6 +85,7 @@ interface CanvasStore {
   toggleLeftSidebar: () => void;
   toggleRightSidebar: () => void;
   toggleCopilotForNode: (nodeId?: string | null) => void;
+  dismissFabricatedNotices: () => void;
   triggerAiEntranceAnimation: () => void;
   setZoom: (zoom: number) => void;
   toggleGrid: () => void;
@@ -138,6 +143,80 @@ interface CanvasStore {
 
 function cloneDoc(doc: LoadedCvDocument): LoadedCvDocument {
   return JSON.parse(JSON.stringify(doc));
+}
+
+let aiRenderClearTimer: number | null = null;
+
+/**
+ * Computes natural top-to-bottom reading-order stagger indices for an AI render cascade.
+ * Root decorative backgrounds get index 0; leaf content blocks & repeaters materialize
+ * sequentially so the A4 CV visibly "renders" block by block.
+ */
+function buildAiRenderOrderMap(doc: Pick<CvDocumentState, 'pages' | 'nodes'>): Record<string, number> {
+  const orderMap: Record<string, number> = {};
+  let cursor = 1;
+
+  const visit = (nodeId: string, isRoot: boolean) => {
+    const node = doc.nodes[nodeId];
+    if (!node || node.frame.visible === false) return;
+
+    if (node.type === 'Shape' && isRoot) {
+      orderMap[nodeId] = 0;
+      return;
+    }
+
+    if (node.type === 'Container' || node.type === 'Group') {
+      const children = node.childrenIds || [];
+      if (children.length === 0) {
+        orderMap[nodeId] = cursor++;
+        return;
+      }
+      for (const cid of children) {
+        visit(cid, false);
+      }
+      return;
+    }
+
+    // Visual content leaf or Repeater (Repeater items stagger internally from this base order)
+    orderMap[nodeId] = cursor++;
+  };
+
+  for (const page of doc.pages || []) {
+    const sortedRoots = [...(page.rootNodeIds || [])]
+      .filter((id) => Boolean(doc.nodes[id]))
+      .sort((a, b) => {
+        const na = doc.nodes[a];
+        const nb = doc.nodes[b];
+        if (na.type === 'Shape' && nb.type !== 'Shape') return -1;
+        if (nb.type === 'Shape' && na.type !== 'Shape') return 1;
+        return (na.frame.y ?? 0) - (nb.frame.y ?? 0) || (na.frame.x ?? 0) - (nb.frame.x ?? 0);
+      });
+    for (const rootId of sortedRoots) {
+      visit(rootId, true);
+    }
+  }
+
+  return orderMap;
+}
+
+/**
+ * Deterministic fingerprint of editable CV content & layout fields so Undo / Redo
+ * accurately restores `dirty = false` whenever the canvas matches the last saved snapshot.
+ */
+function computeSavedFingerprint(doc: LoadedCvDocument | null): string {
+  if (!doc) return '';
+  return JSON.stringify(
+    {
+      title: doc.title,
+      visibility: doc.visibility,
+      hideSensitiveOnPublic: doc.hideSensitiveOnPublic,
+      theme: doc.theme,
+      dataStore: doc.dataStore,
+      pages: doc.pages,
+      nodes: doc.nodes,
+    },
+    (_key, value) => (value === '' ? undefined : value),
+  );
 }
 
 function isStyledContainer(node: CanvasNode): boolean {
@@ -307,7 +386,26 @@ function resolveSmartInsertionTarget(
   return { parentId: null };
 }
 
-export const useCanvasStore = create<CanvasStore>((set, get) => ({
+export const useCanvasStore = create<CanvasStore>((rawSet, get) => {
+  // Single Source of Truth for `dirty`: whenever any edit/undo/redo updates `doc`,
+  // compare it against `savedFingerprint` so reverting to the saved state (via Ctrl+Z,
+  // Backspace, native textarea undo, or Undo button) automatically clears `dirty`.
+  const set: typeof rawSet = (partial, replace) => {
+    rawSet((state) => {
+      const patch = typeof partial === 'function' ? partial(state) : partial;
+      if (!patch || typeof patch !== 'object') return patch;
+      const next = patch as Partial<CanvasStore>;
+      if (next.doc && next.dirty === true && state.savedFingerprint) {
+        return {
+          ...next,
+          dirty: computeSavedFingerprint(next.doc) !== state.savedFingerprint,
+        };
+      }
+      return next;
+    }, replace as any);
+  };
+
+  return {
   doc: null,
   selectedNodeId: null,
   hoveredNodeId: null,
@@ -319,30 +417,40 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
   copilotFocusTick: 0,
   aiHighlightedNodeIds: [],
   aiHighlightedPaths: [],
+  aiRenderOrderMap: {},
+  aiRenderActive: false,
   aiLayoutTransitionTick: 0,
   zoom: 0.85,
   showGrid: false,
   dirty: false,
+  savedFingerprint: '',
   saving: false,
   saveError: null,
   past: [],
   future: [],
   flowDrag: null,
 
-  loadDocument: (doc) =>
+  loadDocument: (doc) => {
+    const cloned = cloneDoc(doc);
     set({
-      doc: cloneDoc(doc),
+      doc: cloned,
       selectedNodeId: null,
       hoveredNodeId: null,
       activePageId: doc.pages?.[0]?.id || 'page_1',
       addBlockOpen: false,
+      aiHighlightedNodeIds: [],
+      aiHighlightedPaths: [],
+      aiRenderOrderMap: {},
+      aiRenderActive: false,
       dirty: false,
+      savedFingerprint: computeSavedFingerprint(cloned),
       saving: false,
       saveError: null,
       past: [],
       future: [],
       flowDrag: null,
-    }),
+    });
+  },
 
   setSelectedNode: (nodeId) => set({ selectedNodeId: nodeId }),
   setHoveredNode: (nodeId) => set({ hoveredNodeId: nodeId }),
@@ -364,42 +472,73 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         copilotFocusTick: s.copilotFocusTick + 1,
       };
     }),
+  dismissFabricatedNotices: () => {
+    const state = get();
+    if (!state.doc) return;
+    state.commitHistory();
+    const nextDoc = produce(state.doc, (draft) => {
+      draft.dataStore = draft.dataStore || {};
+      draft.dataStore._aiFabricatedFields = [];
+      draft.dataStore._sampleCollections = [];
+    });
+    set({ doc: nextDoc, dirty: true });
+  },
   triggerAiEntranceAnimation: () => {
     const doc = get().doc;
     if (!doc) return;
-    const allIds = Object.values(doc.nodes)
-      .filter((n) => n.type !== 'Divider' && n.type !== 'Shape')
-      .map((n) => n.id);
+    if (aiRenderClearTimer !== null) {
+      window.clearTimeout(aiRenderClearTimer);
+      aiRenderClearTimer = null;
+    }
+    const orderMap = buildAiRenderOrderMap(doc);
     set((s) => ({
       aiLayoutTransitionTick: s.aiLayoutTransitionTick + 1,
-      aiHighlightedNodeIds: allIds,
+      aiRenderOrderMap: orderMap,
+      aiRenderActive: true,
+      aiHighlightedNodeIds: [],
+      aiHighlightedPaths: [],
     }));
-    window.setTimeout(() => {
-      set({ aiHighlightedNodeIds: [], aiHighlightedPaths: [] });
-    }, 1800);
+    aiRenderClearTimer = window.setTimeout(() => {
+      aiRenderClearTimer = null;
+      set({
+        aiRenderOrderMap: {},
+        aiRenderActive: false,
+        aiHighlightedNodeIds: [],
+        aiHighlightedPaths: [],
+      });
+    }, 2200);
   },
   setZoom: (zoom) => set({ zoom: Math.max(0.35, Math.min(2, Number(zoom.toFixed(2)))) }),
   toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
   setFlowDrag: (flowDrag) => set({ flowDrag }),
   markClean: (updatedVersion) =>
-    set((s) => ({
-      dirty: false,
-      saveError: null,
-      doc: s.doc && updatedVersion !== undefined ? { ...s.doc, version: updatedVersion } : s.doc,
-    })),
+    set((s) => {
+      const nextDoc =
+        s.doc && updatedVersion !== undefined ? { ...s.doc, version: updatedVersion } : s.doc;
+      return {
+        dirty: false,
+        savedFingerprint: computeSavedFingerprint(nextDoc),
+        saveError: null,
+        doc: nextDoc,
+      };
+    }),
 
   syncSavedMeta: (version, title) =>
-    set((s) => ({
-      dirty: false,
-      saveError: null,
-      doc: s.doc
+    set((s) => {
+      const nextDoc = s.doc
         ? {
             ...s.doc,
             version,
             title: title !== undefined ? title : s.doc.title,
           }
-        : s.doc,
-    })),
+        : s.doc;
+      return {
+        dirty: false,
+        savedFingerprint: computeSavedFingerprint(nextDoc),
+        saveError: null,
+        doc: nextDoc,
+      };
+    }),
 
   saveDocument: async (commitMessage) => {
     const { doc, saving } = get();
@@ -410,18 +549,29 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         title: doc.title,
         visibility: doc.visibility,
         hideSensitiveOnPublic: doc.hideSensitiveOnPublic,
+        targetJob: doc.targetJob,
         theme: doc.theme,
         dataStore: doc.dataStore,
         pages: doc.pages,
         nodes: doc.nodes,
         commitMessage,
       });
-      set((s) => ({
-        saving: false,
-        dirty: false,
-        saveError: null,
-        doc: s.doc ? { ...s.doc, version: data.version } : s.doc,
-      }));
+      set((s) => {
+        const nextDoc = s.doc
+          ? {
+              ...s.doc,
+              version: data.version,
+              targetJob: data.targetJob ?? s.doc.targetJob,
+            }
+          : s.doc;
+        return {
+          saving: false,
+          dirty: false,
+          savedFingerprint: computeSavedFingerprint(nextDoc),
+          saveError: null,
+          doc: nextDoc,
+        };
+      });
       return { ok: true, version: data.version };
     } catch (err: any) {
       const msg = err?.response?.data?.message || err?.message || 'Không thể lưu CV';
@@ -440,26 +590,28 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
   },
 
   undo: () => {
-    const { past, doc, future } = get();
+    const { past, doc, future, savedFingerprint } = get();
     if (!doc || past.length === 0) return;
     const previous = past[past.length - 1];
+    const isDirty = computeSavedFingerprint(previous) !== savedFingerprint;
     set({
       doc: previous,
       past: past.slice(0, -1),
       future: [cloneDoc(doc), ...future.slice(0, 39)],
-      dirty: true,
+      dirty: isDirty,
     });
   },
 
   redo: () => {
-    const { past, doc, future } = get();
+    const { past, doc, future, savedFingerprint } = get();
     if (!doc || future.length === 0) return;
     const next = future[0];
+    const isDirty = computeSavedFingerprint(next) !== savedFingerprint;
     set({
       doc: next,
       past: [...past.slice(-39), cloneDoc(doc)],
       future: future.slice(1),
-      dirty: true,
+      dirty: isDirty,
     });
   },
 
@@ -536,6 +688,12 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     const nextDoc = produce(state.doc, (draft) => {
       draft.dataStore = draft.dataStore || {};
       setValueByPath(draft.dataStore, path, value);
+      if (Array.isArray(draft.dataStore._aiFabricatedFields)) {
+        draft.dataStore._aiFabricatedFields = removeFabricatedItemByPath(
+          draft.dataStore._aiFabricatedFields,
+          path,
+        );
+      }
     });
     set({ doc: nextDoc, dirty: true });
   },
@@ -1137,7 +1295,13 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
     const nextDoc = produce(state.doc, (draft) => {
       draft.dataStore = draft.dataStore || {};
       draft.dataStore[source] = items;
-      // Clear sample flag for this collection now that user edited or synced real entries
+      // Clear sample & AI-fabricated flags for this collection now that user edited or synced real entries
+      if (Array.isArray(draft.dataStore._aiFabricatedFields)) {
+        draft.dataStore._aiFabricatedFields = removeFabricatedItemByPath(
+          draft.dataStore._aiFabricatedFields,
+          source,
+        );
+      }
       if (Array.isArray(draft.dataStore._sampleCollections)) {
         draft.dataStore._sampleCollections = draft.dataStore._sampleCollections.filter(
           (k: string) => k !== source,
@@ -1270,19 +1434,23 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
         highlightedNodes.add(op.node.id);
       } else if (op.op === 'update_node' || op.op === 'move_resize_node' || op.op === 'reparent_node') {
         highlightedNodes.add(op.nodeId);
-      } else if (op.op === 'update_data_store') {
+      } else if (
+        op.op === 'update_data_store' &&
+        op.path !== '_sampleCollections' &&
+        op.path !== '_aiFabricatedFields'
+      ) {
         highlightedPaths.add(op.path);
       } else if (op.op === 'update_theme') {
         wholeLayoutChanged = true;
       }
     }
 
-    if (wholeLayoutChanged) {
-      for (const n of Object.values(nextState.nodes)) {
-        if (n.type === 'Heading' || n.type === 'Text' || n.type === 'BadgeList' || n.type === 'Repeater') {
-          highlightedNodes.add(n.id);
-        }
-      }
+    const useFullCascade = wholeLayoutChanged || highlightedNodes.size + highlightedPaths.size >= 3;
+    const orderMap = useFullCascade ? buildAiRenderOrderMap(nextState) : {};
+
+    if (aiRenderClearTimer !== null) {
+      window.clearTimeout(aiRenderClearTimer);
+      aiRenderClearTimer = null;
     }
 
     set((s) => ({
@@ -1290,18 +1458,27 @@ export const useCanvasStore = create<CanvasStore>((set, get) => ({
       selectedNodeId: keepSelected,
       activePageId: nextState.pages?.[0]?.id || state.activePageId,
       dirty: true,
-      aiHighlightedNodeIds: Array.from(highlightedNodes),
-      aiHighlightedPaths: Array.from(highlightedPaths),
-      aiLayoutTransitionTick: wholeLayoutChanged
+      aiHighlightedNodeIds: useFullCascade ? [] : Array.from(highlightedNodes),
+      aiHighlightedPaths: useFullCascade ? [] : Array.from(highlightedPaths),
+      aiRenderOrderMap: orderMap,
+      aiRenderActive: useFullCascade,
+      aiLayoutTransitionTick: useFullCascade
         ? s.aiLayoutTransitionTick + 1
         : s.aiLayoutTransitionTick,
     }));
 
-    window.setTimeout(() => {
-      set({ aiHighlightedNodeIds: [], aiHighlightedPaths: [] });
-    }, 1800);
+    aiRenderClearTimer = window.setTimeout(() => {
+      aiRenderClearTimer = null;
+      set({
+        aiHighlightedNodeIds: [],
+        aiHighlightedPaths: [],
+        aiRenderOrderMap: {},
+        aiRenderActive: false,
+      });
+    }, useFullCascade ? 2200 : 1700);
   },
-}));
+};
+});
 
 // Prevent Vite HMR from creating dual timestamped Zustand store instances across components
 if (import.meta.hot) {
