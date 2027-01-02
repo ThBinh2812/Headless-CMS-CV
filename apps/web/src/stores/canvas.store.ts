@@ -1,11 +1,16 @@
 import {
   applyPatchOperations,
+  BilingualSnapshot,
   BlockPresetId,
   buildRepeaterTemplateNodes,
   canDropIntoContainer,
   CanvasNode,
   COMPONENT_REGISTRY,
+  computeTranslatableFingerprint,
   CvDocumentState,
+  CvLanguageCode,
+  detectCvLanguage,
+  extractBilingualSnapshot,
   instantiateBlockPreset,
   isInsideRepeater,
   NodeType,
@@ -66,6 +71,7 @@ interface CanvasStore {
   aiRenderOrderMap: Record<string, number>;
   aiRenderActive: boolean;
   aiLayoutTransitionTick: number;
+  translatingScope: 'full' | string | null;
   zoom: number;
   showGrid: boolean;
   dirty: boolean;
@@ -81,12 +87,20 @@ interface CanvasStore {
   setHoveredNode: (nodeId: string | null) => void;
   setActivePage: (pageId: string) => void;
   setAddBlockOpen: (open: boolean) => void;
+  openAddBlockForNode: (nodeId: string) => void;
   setRightPanelTab: (tab: 'inspector' | 'copilot') => void;
   toggleLeftSidebar: () => void;
   toggleRightSidebar: () => void;
   toggleCopilotForNode: (nodeId?: string | null) => void;
   dismissFabricatedNotices: () => void;
   triggerAiEntranceAnimation: () => void;
+  swapCvLanguage: (
+    targetLang?: 'vi' | 'en',
+  ) => Promise<{ ok: boolean; targetLanguage?: CvLanguageCode; cached?: boolean; error?: string }>;
+  translateNode: (
+    nodeId: string,
+    targetLang: CvLanguageCode,
+  ) => Promise<{ ok: boolean; translatedCount?: number; error?: string }>;
   setZoom: (zoom: number) => void;
   toggleGrid: () => void;
   markClean: (updatedVersion?: number) => void;
@@ -420,6 +434,7 @@ export const useCanvasStore = create<CanvasStore>((rawSet, get) => {
   aiRenderOrderMap: {},
   aiRenderActive: false,
   aiLayoutTransitionTick: 0,
+  translatingScope: null,
   zoom: 0.85,
   showGrid: false,
   dirty: false,
@@ -442,6 +457,7 @@ export const useCanvasStore = create<CanvasStore>((rawSet, get) => {
       aiHighlightedPaths: [],
       aiRenderOrderMap: {},
       aiRenderActive: false,
+      translatingScope: null,
       dirty: false,
       savedFingerprint: computeSavedFingerprint(cloned),
       saving: false,
@@ -456,6 +472,7 @@ export const useCanvasStore = create<CanvasStore>((rawSet, get) => {
   setHoveredNode: (nodeId) => set({ hoveredNodeId: nodeId }),
   setActivePage: (pageId) => set({ activePageId: pageId }),
   setAddBlockOpen: (addBlockOpen) => set({ addBlockOpen }),
+  openAddBlockForNode: (nodeId) => set({ selectedNodeId: nodeId, addBlockOpen: true }),
   setRightPanelTab: (rightPanelTab) => set({ rightPanelTab, rightSidebarCollapsed: false }),
   toggleLeftSidebar: () => set((s) => ({ leftSidebarCollapsed: !s.leftSidebarCollapsed, addBlockOpen: false })),
   toggleRightSidebar: () => set((s) => ({ rightSidebarCollapsed: !s.rightSidebarCollapsed })),
@@ -507,6 +524,228 @@ export const useCanvasStore = create<CanvasStore>((rawSet, get) => {
         aiHighlightedPaths: [],
       });
     }, 2200);
+  },
+  swapCvLanguage: async (explicitTarget) => {
+    const state = get();
+    if (!state.doc || state.translatingScope) return { ok: false };
+
+    const doc = state.doc;
+    const currentLang = detectCvLanguage(doc);
+    const nextLang: 'vi' | 'en' = explicitTarget || (currentLang === 'vi' ? 'en' : 'vi');
+    if (nextLang === currentLang) {
+      return { ok: true, targetLanguage: nextLang, cached: true };
+    }
+
+    const currentSnapshot = extractBilingualSnapshot(doc);
+    const currentFp = computeTranslatableFingerprint(doc);
+    const cache = doc.dataStore?._bilingualCache as
+      | (Partial<Record<CvLanguageCode, BilingualSnapshot>> & { _pairFp?: string })
+      | undefined;
+
+    // 0-token instant swap when opposite-language snapshot is cached & user hasn't edited since last swap
+    const cachedTarget = cache?.[nextLang];
+    if (cachedTarget && cache?._pairFp === currentFp) {
+      state.commitHistory();
+      const restoredDoc = produce(doc, (draft) => {
+        for (const [nid, content] of Object.entries(cachedTarget.staticNodes || {})) {
+          if (draft.nodes[nid] && !String(draft.nodes[nid].content || '').includes('{{')) {
+            draft.nodes[nid].content = content;
+          }
+        }
+        draft.dataStore = draft.dataStore || {};
+        draft.dataStore.basics = {
+          ...(draft.dataStore.basics || {}),
+          ...(cachedTarget.dataSlice.headline !== undefined
+            ? { headline: cachedTarget.dataSlice.headline }
+            : {}),
+          ...(cachedTarget.dataSlice.summary !== undefined
+            ? { summary: cachedTarget.dataSlice.summary }
+            : {}),
+          ...(cachedTarget.dataSlice.location !== undefined
+            ? { location: cachedTarget.dataSlice.location }
+            : {}),
+        };
+        if (cachedTarget.dataSlice.skills) draft.dataStore.skills = cachedTarget.dataSlice.skills;
+        if (cachedTarget.dataSlice.languages)
+          draft.dataStore.languages = cachedTarget.dataSlice.languages;
+        if (cachedTarget.dataSlice.experiences)
+          draft.dataStore.experiences = cachedTarget.dataSlice.experiences;
+        if (cachedTarget.dataSlice.projects)
+          draft.dataStore.projects = cachedTarget.dataSlice.projects;
+        if (cachedTarget.dataSlice.educations)
+          draft.dataStore.educations = cachedTarget.dataSlice.educations;
+        draft.dataStore._cvLanguage = nextLang;
+      });
+
+      const nextFp = computeTranslatableFingerprint(restoredDoc);
+      const finalDoc = produce(restoredDoc, (draft) => {
+        draft.dataStore._bilingualCache = {
+          ...(draft.dataStore._bilingualCache || {}),
+          [currentLang]: currentSnapshot,
+          [nextLang]: extractBilingualSnapshot(restoredDoc),
+          _pairFp: nextFp,
+        };
+      });
+
+      const orderMap = buildAiRenderOrderMap(finalDoc);
+      if (aiRenderClearTimer !== null) window.clearTimeout(aiRenderClearTimer);
+      set((s) => ({
+        doc: finalDoc,
+        dirty: true,
+        aiRenderOrderMap: orderMap,
+        aiRenderActive: true,
+        aiHighlightedNodeIds: [],
+        aiHighlightedPaths: [],
+        aiLayoutTransitionTick: s.aiLayoutTransitionTick + 1,
+      }));
+      aiRenderClearTimer = window.setTimeout(() => {
+        aiRenderClearTimer = null;
+        set({ aiRenderOrderMap: {}, aiRenderActive: false });
+      }, 1900);
+      return { ok: true, targetLanguage: nextLang, cached: true };
+    }
+
+    // Cache miss or edited content -> call fast single-shot translation endpoint
+    set({ translatingScope: 'full' });
+    try {
+      const { data } = await api.post(`/agent/cvs/${doc._id}/translate`, {
+        targetLanguage: nextLang,
+        scope: 'full',
+        currentState: {
+          title: doc.title,
+          templateSlug: doc.templateSlug,
+          theme: doc.theme,
+          dataStore: doc.dataStore,
+          pages: doc.pages,
+          nodes: doc.nodes,
+        },
+      });
+
+      const ops: PatchOperation[] = Array.isArray(data?.operations) ? data.operations : [];
+      const latestDoc = get().doc;
+      if (!latestDoc || ops.length === 0) {
+        set({ translatingScope: null });
+        return { ok: false, error: data?.message || 'Không có nội dung cần dịch.' };
+      }
+
+      get().commitHistory();
+      const translatedState = applyPatchOperations(latestDoc, ops);
+      const translatedDoc: LoadedCvDocument = { ...latestDoc, ...translatedState };
+      const translatedSnapshot = extractBilingualSnapshot(translatedDoc);
+      const translatedFp = computeTranslatableFingerprint(translatedDoc);
+
+      const finalDoc = produce(translatedDoc, (draft) => {
+        draft.dataStore = draft.dataStore || {};
+        draft.dataStore._cvLanguage = nextLang;
+        draft.dataStore._bilingualCache = {
+          ...(draft.dataStore._bilingualCache || {}),
+          [currentLang]: currentSnapshot,
+          [nextLang]: translatedSnapshot,
+          _pairFp: translatedFp,
+        };
+      });
+
+      const orderMap = buildAiRenderOrderMap(finalDoc);
+      if (aiRenderClearTimer !== null) window.clearTimeout(aiRenderClearTimer);
+      set((s) => ({
+        doc: finalDoc,
+        dirty: true,
+        translatingScope: null,
+        aiRenderOrderMap: orderMap,
+        aiRenderActive: true,
+        aiHighlightedNodeIds: [],
+        aiHighlightedPaths: [],
+        aiLayoutTransitionTick: s.aiLayoutTransitionTick + 1,
+      }));
+      aiRenderClearTimer = window.setTimeout(() => {
+        aiRenderClearTimer = null;
+        set({ aiRenderOrderMap: {}, aiRenderActive: false });
+      }, 2100);
+
+      return { ok: true, targetLanguage: nextLang, cached: false };
+    } catch (err: any) {
+      set({ translatingScope: null });
+      return {
+        ok: false,
+        error: err?.response?.data?.message || err?.message || 'Không thể dịch CV lúc này.',
+      };
+    }
+  },
+  translateNode: async (nodeId, targetLang) => {
+    const state = get();
+    if (!state.doc || state.translatingScope) return { ok: false };
+    const doc = state.doc;
+    if (!doc.nodes[nodeId]) return { ok: false, error: 'Không tìm thấy khối.' };
+
+    set({ translatingScope: nodeId });
+    try {
+      const { data } = await api.post(`/agent/cvs/${doc._id}/translate`, {
+        targetLanguage: targetLang,
+        scope: 'node',
+        nodeId,
+        currentState: {
+          title: doc.title,
+          templateSlug: doc.templateSlug,
+          theme: doc.theme,
+          dataStore: doc.dataStore,
+          pages: doc.pages,
+          nodes: doc.nodes,
+        },
+      });
+
+      const ops: PatchOperation[] = Array.isArray(data?.operations) ? data.operations : [];
+      const latestDoc = get().doc;
+      if (!latestDoc || ops.length === 0) {
+        set({ translatingScope: null });
+        return {
+          ok: false,
+          translatedCount: 0,
+          error: data?.message || 'Khối này không có nội dung mới cần dịch.',
+        };
+      }
+
+      get().commitHistory();
+      const nextState = applyPatchOperations(latestDoc, ops);
+      const nextDoc = produce({ ...latestDoc, ...nextState } as LoadedCvDocument, (draft) => {
+        // Invalidate full-CV pair fingerprint so next header swap reflects this partial edit
+        if (draft.dataStore?._bilingualCache) {
+          draft.dataStore._bilingualCache = {
+            ...draft.dataStore._bilingualCache,
+            _pairFp: '',
+          };
+        }
+      });
+
+      const touchedNodes = new Set<string>([nodeId]);
+      const touchedPaths = new Set<string>();
+      for (const op of ops) {
+        if (op.op === 'update_node') touchedNodes.add(op.nodeId);
+        if (op.op === 'update_data_store') touchedPaths.add(op.path);
+      }
+
+      if (aiRenderClearTimer !== null) window.clearTimeout(aiRenderClearTimer);
+      set({
+        doc: nextDoc,
+        dirty: true,
+        translatingScope: null,
+        aiRenderOrderMap: {},
+        aiRenderActive: false,
+        aiHighlightedNodeIds: Array.from(touchedNodes),
+        aiHighlightedPaths: Array.from(touchedPaths),
+      });
+      aiRenderClearTimer = window.setTimeout(() => {
+        aiRenderClearTimer = null;
+        set({ aiHighlightedNodeIds: [], aiHighlightedPaths: [] });
+      }, 1700);
+
+      return { ok: true, translatedCount: data?.translatedCount ?? ops.length };
+    } catch (err: any) {
+      set({ translatingScope: null });
+      return {
+        ok: false,
+        error: err?.response?.data?.message || err?.message || 'Không thể dịch khối lúc này.',
+      };
+    }
   },
   setZoom: (zoom) => set({ zoom: Math.max(0.35, Math.min(2, Number(zoom.toFixed(2)))) }),
   toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),

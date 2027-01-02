@@ -1,40 +1,43 @@
 import React, { useEffect, useState } from 'react';
-import { REPEATER_SOURCE_META, RepeaterDataSource } from '@cv-cms/shared';
 import {
+  CareerIndustryId,
+  getCareerIndustry,
+  REPEATER_SOURCE_META,
+  RepeaterDataSource,
+} from '@cv-cms/shared';
+import {
+  ArrowLeft,
+  ArrowRight,
   Briefcase,
   Check,
   Code2,
   FolderGit2,
-  Globe,
   GraduationCap,
   Languages,
   Link2,
   Loader2,
-  Mail,
-  Phone,
   Save,
-  ShieldCheck,
   User,
 } from 'lucide-react';
 import { AppNavbar } from '../../components/AppNavbar';
-import { AutoGrowTextarea } from '../../components/AutoGrowTextarea';
 import {
   CollectionEntryForm,
   createBlankCollectionFields,
 } from '../../components/CollectionEntryForm';
-import { Modal } from '../../components/Modal';
-import { QuickPickChips } from '../../components/QuickPickChips';
+import { SlideDrawer } from '../../components/SlideDrawer';
 import { TagListInput } from '../../components/TagListInput';
+import { UnsavedChangesBar } from '../../components/UnsavedChangesBar';
 import { api } from '../../lib/api';
 import { confirmAction } from '../../stores/confirm.store';
 import { useToastStore } from '../../stores/toast.store';
 import { VaultCollectionTab } from './VaultCollectionTab';
+import { VaultContactTab } from './VaultContactTab';
+import { VaultGeneralTab } from './VaultGeneralTab';
 import { VaultLanguagesTab } from './VaultLanguagesTab';
 import { VaultProjectsTab } from './VaultProjectsTab';
 import {
-  HEADLINE_QUICK_PICKS,
-  LOCATION_QUICK_PICKS,
-  SKILL_SUGGESTION_GROUPS,
+  getSkillGroupsForIndustry,
+  INDUSTRY_ACHIEVEMENT_CHIPS,
 } from './vault-presets';
 
 type VaultTabId =
@@ -55,12 +58,32 @@ interface EditingEntryState {
 }
 
 function extractGithubUsername(raw: string | undefined): string {
-  return String(raw || '')
-    .trim()
-    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
-    .replace(/^github\.com\//i, '')
-    .replace(/^@/, '')
-    .split('/')[0] || '';
+  return (
+    String(raw || '')
+      .trim()
+      .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+      .replace(/^github\.com\//i, '')
+      .replace(/^@/, '')
+      .split('/')[0] || ''
+  );
+}
+
+function computeProfileEditableFingerprint(prof: any): string {
+  if (!prof) return '';
+  const getList = (key: string) => {
+    const col = (prof.collections || []).find((c: any) => c.key === key);
+    return (col?.entries || [])
+      .map((e: any) => String(e.fields?.name || e.fields?.label || e.fields?.value || '').trim())
+      .filter(Boolean);
+  };
+  return JSON.stringify(
+    {
+      basics: prof.basics || {},
+      skills: getList('skills'),
+      languages: getList('languages'),
+    },
+    (_k, v) => (v === '' ? undefined : v),
+  );
 }
 
 export const VaultPage: React.FC = () => {
@@ -68,9 +91,16 @@ export const VaultPage: React.FC = () => {
 
   const [tab, setTab] = useState<VaultTabId>('general');
   const [profile, setProfile] = useState<any>(null);
+  const [savedProfileSnapshot, setSavedProfileSnapshot] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [dirty, setDirty] = useState(false);
+
+  const dirty = Boolean(
+    profile &&
+      savedProfileSnapshot &&
+      computeProfileEditableFingerprint(profile) !==
+        computeProfileEditableFingerprint(savedProfileSnapshot),
+  );
 
   // GitHub Playwright Projects state
   const [ghUsername, setGhUsername] = useState('');
@@ -85,8 +115,9 @@ export const VaultPage: React.FC = () => {
     totalCommits: number;
   } | null>(null);
 
-  // Reusable add/edit modal for Experiences, Educations, Projects
+  // Reusable Slide-over Drawer + 2-Step Wizard for Experiences, Educations, Projects
   const [editingEntry, setEditingEntry] = useState<EditingEntryState | null>(null);
+  const [drawerStep, setDrawerStep] = useState<0 | 1>(0);
   const [savingEntry, setSavingEntry] = useState(false);
 
   const loadData = async () => {
@@ -94,8 +125,8 @@ export const VaultPage: React.FC = () => {
     try {
       const { data } = await api.get('/profile');
       setProfile(data);
+      setSavedProfileSnapshot(JSON.parse(JSON.stringify(data)));
       setGhUsername(extractGithubUsername(data?.basics?.github));
-      setDirty(false);
     } finally {
       setLoading(false);
     }
@@ -104,6 +135,29 @@ export const VaultPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  const discardUnsavedChanges = () => {
+    if (!savedProfileSnapshot) return;
+    const restored = JSON.parse(JSON.stringify(savedProfileSnapshot));
+    setProfile((prev: any) => {
+      if (!prev) return restored;
+      // Keep any collection entries added/edited directly via Drawer while restoring basics, skills, languages
+      const preservedCols = (prev.collections || []).map((c: any) => {
+        if (c.key === 'skills' || c.key === 'languages') {
+          const savedCol = (restored.collections || []).find((sc: any) => sc.key === c.key);
+          return savedCol || { ...c, entries: [] };
+        }
+        return c;
+      });
+      return {
+        ...prev,
+        basics: restored.basics,
+        collections: preservedCols,
+      };
+    });
+    setGhUsername(extractGithubUsername(restored?.basics?.github));
+    showToast({ variant: 'info', message: 'Đã hoàn tác các thay đổi chưa lưu.' });
+  };
 
   const getCollection = (key: string) =>
     (profile?.collections || []).find((c: any) => c.key === key) || {
@@ -122,7 +176,12 @@ export const VaultPage: React.FC = () => {
       ...prev,
       basics: { ...(prev?.basics || {}), ...patch },
     }));
-    setDirty(true);
+  };
+
+  const handleChangeGithubUsername = (val: string) => {
+    setGhUsername(val);
+    const clean = extractGithubUsername(val);
+    updateBasicsLocal({ github: clean ? `github.com/${clean}` : '' });
   };
 
   const updateTagCollectionLocal = (key: 'skills' | 'languages', values: string[]) => {
@@ -143,7 +202,6 @@ export const VaultPage: React.FC = () => {
       }
       return { ...prev, collections: existingCols };
     });
-    setDirty(true);
   };
 
   const persistGithubUsernameToProfile = async (cleanUser: string) => {
@@ -156,6 +214,7 @@ export const VaultPage: React.FC = () => {
         collections: profile.collections,
       });
       setProfile(data);
+      setSavedProfileSnapshot(JSON.parse(JSON.stringify(data)));
     } catch {
       // Non-blocking helper
     }
@@ -177,8 +236,8 @@ export const VaultPage: React.FC = () => {
       });
 
       setProfile(data);
+      setSavedProfileSnapshot(JSON.parse(JSON.stringify(data)));
       setGhUsername(extractGithubUsername(data?.basics?.github));
-      setDirty(false);
       showToast({ variant: 'success', message: 'Đã lưu Hồ sơ gốc thành công.' });
     } catch (err: any) {
       showToast({
@@ -190,7 +249,8 @@ export const VaultPage: React.FC = () => {
     }
   };
 
-  const openCreateModal = (source: RepeaterDataSource) => {
+  const openCreateDrawer = (source: RepeaterDataSource) => {
+    setDrawerStep(0);
     setEditingEntry({
       source,
       entrySource: 'manual',
@@ -198,7 +258,8 @@ export const VaultPage: React.FC = () => {
     });
   };
 
-  const openEditModal = (source: RepeaterDataSource, entry: any) => {
+  const openEditDrawer = (source: RepeaterDataSource, entry: any) => {
+    setDrawerStep(0);
     setEditingEntry({
       source,
       entryId: entry.id,
@@ -208,9 +269,9 @@ export const VaultPage: React.FC = () => {
     });
   };
 
-  const handleSaveEntryModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingEntry) return;
+  const handleSaveEntryDrawer = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!editingEntry || savingEntry) return;
     setSavingEntry(true);
     try {
       const { data } = await api.post(`/profile/collections/${editingEntry.source}/entries`, {
@@ -220,11 +281,22 @@ export const VaultPage: React.FC = () => {
         collectionLabel: REPEATER_SOURCE_META[editingEntry.source].label,
         fields: editingEntry.fields,
       });
-      setProfile((prev: any) => ({
-        ...data.profile,
-        // Preserve any unsaved local edits in basics/tags while updating collections
-        basics: dirty && prev?.basics ? prev.basics : data.profile.basics,
-      }));
+      const mergePreservingUnsaved = (serverProfile: any) => (prev: any) => {
+        if (!dirty || !prev) return serverProfile;
+        const mergedCols = (serverProfile.collections || []).map((col: any) => {
+          if (col.key === 'skills' || col.key === 'languages') {
+            const localCol = (prev.collections || []).find((c: any) => c.key === col.key);
+            return localCol || col;
+          }
+          return col;
+        });
+        return {
+          ...serverProfile,
+          basics: prev.basics || serverProfile.basics,
+          collections: mergedCols,
+        };
+      };
+      setProfile(mergePreservingUnsaved(data.profile));
       setEditingEntry(null);
       showToast({
         variant: 'success',
@@ -330,6 +402,19 @@ export const VaultPage: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (dirty && !saving) {
+          void saveProfile();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   if (loading || !profile) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F5F7FB] text-xs text-[#64748B]">
@@ -337,6 +422,12 @@ export const VaultPage: React.FC = () => {
       </div>
     );
   }
+
+  const industryMeta = getCareerIndustry(profile.basics?.industry);
+  const industryId: CareerIndustryId = industryMeta.id;
+  const skillGroups = getSkillGroupsForIndustry(industryId);
+  const achievementChips =
+    INDUSTRY_ACHIEVEMENT_CHIPS[industryId] || INDUSTRY_ACHIEVEMENT_CHIPS.general;
 
   const experiences = getCollection('experiences').entries || [];
   const educations = getCollection('educations').entries || [];
@@ -352,7 +443,8 @@ export const VaultPage: React.FC = () => {
     profile.basics?.email?.value?.trim() ||
       profile.basics?.phone?.value?.trim() ||
       ghUsername.trim() ||
-      profile.basics?.linkedin?.trim(),
+      profile.basics?.linkedin?.trim() ||
+      profile.basics?.website?.trim(),
   );
 
   const completedSections = [
@@ -387,7 +479,12 @@ export const VaultPage: React.FC = () => {
       title: 'Năng lực & Kinh nghiệm',
       items: [
         { id: 'experiences', label: 'Kinh nghiệm làm việc', icon: Briefcase, count: experiences.length },
-        { id: 'projects', label: 'Dự án & GitHub', icon: FolderGit2, count: projects.length },
+        {
+          id: 'projects',
+          label: industryMeta.projectTabLabel,
+          icon: FolderGit2,
+          count: projects.length,
+        },
         { id: 'educations', label: 'Học vấn', icon: GraduationCap, count: educations.length },
         { id: 'skills', label: 'Kỹ năng chuyên môn', icon: Code2, count: skills.length },
         { id: 'languages', label: 'Ngôn ngữ', icon: Languages, count: languages.length },
@@ -395,16 +492,52 @@ export const VaultPage: React.FC = () => {
     },
   ];
 
+  const drawerSteps = editingEntry
+    ? [
+        {
+          id: 'meta',
+          label: 'Bước 1 · Thông tin chính',
+          description:
+            editingEntry.source === 'experiences'
+              ? 'Chức vụ, công ty, thời gian'
+              : editingEntry.source === 'projects'
+                ? 'Tên dự án, công cụ, liên kết'
+                : 'Bằng cấp, trường, thời gian',
+        },
+        {
+          id: 'details',
+          label: 'Bước 2 · Thành tích & Xem trước',
+          description:
+            editingEntry.source === 'educations'
+              ? 'GPA, học bổng, thành tích'
+              : 'Gạch đầu dòng nổi bật & preview',
+        },
+      ]
+    : undefined;
+
+  const drawerIcon = editingEntry ? (
+    editingEntry.source === 'experiences' ? (
+      <Briefcase size={16} />
+    ) : editingEntry.source === 'projects' ? (
+      <FolderGit2 size={16} />
+    ) : (
+      <GraduationCap size={16} />
+    )
+  ) : undefined;
+
   return (
     <div className="min-h-screen bg-[#F5F7FB] text-[#0F172A]">
       <AppNavbar />
 
-      <main className="mx-auto max-w-6xl px-6 py-8">
+      <main className="mx-auto max-w-6xl px-6 pt-8 pb-24">
         {/* Top Settings Header Bar */}
         <div className="mb-7 flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-5">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-bold text-[#0F172A]">Hồ sơ gốc & Kho dự án</h1>
+              <h1 className="text-xl font-bold text-[#0F172A]">Hồ sơ gốc</h1>
+              <span className="inline-flex items-center rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
+                {industryMeta.shortLabel}
+              </span>
               {saving ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
                   <Loader2 size={10} className="animate-spin" /> Đang lưu
@@ -420,7 +553,7 @@ export const VaultPage: React.FC = () => {
               )}
             </div>
             <p className="mt-1 text-xs text-[#64748B]">
-              Nguồn dữ liệu chuẩn cho mọi CV — AI Agent sẽ tự động lấy thông tin từ đây khi bạn dựng CV mới.
+              Nguồn dữ liệu chuẩn đa lĩnh vực cho mọi CV — Trợ lý AI sẽ tự động chọn lọc thông tin thật từ đây khi dựng CV mới.
             </p>
           </div>
 
@@ -473,9 +606,9 @@ export const VaultPage: React.FC = () => {
           </div>
         </div>
 
-        {/* GitHub-Settings 2-Column Layout */}
+        {/* Preserved GitHub-Settings 2-Column Layout */}
         <div className="flex flex-col gap-7 md:flex-row md:items-start">
-          {/* Left Vertical Settings Navigation Tree */}
+          {/* Left Vertical Settings Navigation Tree (Preserved as requested) */}
           <aside className="w-full shrink-0 md:sticky md:top-6 md:w-60">
             <nav aria-label="Danh mục Hồ sơ gốc" className="space-y-5">
               {navGroups.map((group, gIdx) => (
@@ -504,7 +637,9 @@ export const VaultPage: React.FC = () => {
                             <span className="flex min-w-0 items-center gap-2.5">
                               <Icon
                                 size={15}
-                                className={active ? 'shrink-0 text-[#2563EB]' : 'shrink-0 text-[#64748B]'}
+                                className={
+                                  active ? 'shrink-0 text-[#2563EB]' : 'shrink-0 text-[#64748B]'
+                                }
                               />
                               <span className="truncate">{item.label}</span>
                             </span>
@@ -539,239 +674,40 @@ export const VaultPage: React.FC = () => {
 
           {/* Right Focused Content Pane */}
           <section className="min-w-0 flex-1">
-            {/* TAB 1: THÔNG TIN CHUNG */}
             {tab === 'general' && (
-              <div className="space-y-5">
-                <div className="border-b border-[#E2E8F0] pb-4">
-                  <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
-                    <User size={17} className="text-[#2563EB]" />
-                    <span>Thông tin chung</span>
-                  </h2>
-                  <p className="mt-1 text-xs text-[#64748B]">
-                    Thông tin cơ bản xuất hiện ở phần tiêu đề CV. Chọn nhanh các thẻ gợi ý hoặc nhập tự do theo nhu cầu.
-                  </p>
-                </div>
-
-                <div className="space-y-5 rounded-lg border border-[#E2E8F0] bg-white p-6 text-xs shadow-2xs">
-                  <div>
-                    <label className="mb-1.5 block font-semibold text-[#334155]">Họ và tên</label>
-                    <input
-                      value={profile.basics?.fullName || ''}
-                      onChange={(e) => updateBasicsLocal({ fullName: e.target.value })}
-                      placeholder="VD: Nguyễn Minh Anh"
-                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
-                    />
-                  </div>
-
-                  <div className="border-t border-[#F1F5F9] pt-5">
-                    <label className="mb-1.5 block font-semibold text-[#334155]">
-                      Chức danh / Vị trí mục tiêu
-                    </label>
-                    <input
-                      value={profile.basics?.headline || ''}
-                      onChange={(e) => updateBasicsLocal({ headline: e.target.value })}
-                      placeholder="VD: Full-Stack Developer"
-                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
-                    />
-                    <QuickPickChips
-                      label="Chức danh phổ biến"
-                      options={HEADLINE_QUICK_PICKS}
-                      value={profile.basics?.headline || ''}
-                      onSelect={(val) => updateBasicsLocal({ headline: val })}
-                    />
-                  </div>
-
-                  <div className="border-t border-[#F1F5F9] pt-5">
-                    <label className="mb-1.5 block font-semibold text-[#334155]">Địa điểm</label>
-                    <input
-                      value={profile.basics?.location || ''}
-                      onChange={(e) => updateBasicsLocal({ location: e.target.value })}
-                      placeholder="VD: TP. Hồ Chí Minh, Việt Nam"
-                      className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none sm:max-w-md"
-                    />
-                    <QuickPickChips
-                      label="Khu vực phổ biến"
-                      options={LOCATION_QUICK_PICKS}
-                      value={profile.basics?.location || ''}
-                      onSelect={(val) => updateBasicsLocal({ location: val })}
-                    />
-                  </div>
-
-                  <div className="border-t border-[#F1F5F9] pt-5">
-                    <label className="mb-1.5 block font-semibold text-[#334155]">
-                      Giới thiệu bản thân
-                    </label>
-                    <AutoGrowTextarea
-                      minHeight={104}
-                      value={profile.basics?.summary || ''}
-                      onChange={(val) => updateBasicsLocal({ summary: val })}
-                      placeholder="Tóm tắt ngắn gọn thế mạnh, số năm kinh nghiệm và mục tiêu nghề nghiệp của bạn..."
-                      className="p-3 text-sm"
-                    />
-                  </div>
-                </div>
-              </div>
+              <VaultGeneralTab
+                basics={profile.basics || {}}
+                industryId={industryId}
+                onUpdateBasics={updateBasicsLocal}
+              />
             )}
 
-            {/* TAB 2: LIÊN HỆ & MẠNG XÃ HỘI */}
             {tab === 'contact' && (
-              <div className="space-y-5">
-                <div className="border-b border-[#E2E8F0] pb-4">
-                  <h2 className="flex items-center gap-2 text-base font-bold text-[#0F172A]">
-                    <Link2 size={17} className="text-[#2563EB]" />
-                    <span>Liên hệ & Mạng xã hội</span>
-                  </h2>
-                  <p className="mt-1 text-xs text-[#64748B]">
-                    Quản lý thông tin liên lạc, quyền riêng tư khi chia sẻ CV công khai và các liên kết hồ sơ kỹ thuật.
-                  </p>
-                </div>
-
-                <div className="space-y-5 rounded-lg border border-[#E2E8F0] bg-white p-6 text-xs shadow-2xs">
-                  <div className="grid gap-5 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
-                        <Mail size={13} className="text-[#64748B]" /> Email liên hệ
-                      </label>
-                      <input
-                        type="email"
-                        value={profile.basics?.email?.value ?? ''}
-                        onChange={(e) =>
-                          updateBasicsLocal({
-                            email: {
-                              ...(profile.basics?.email || { sensitive: true, maskMode: 'partial' }),
-                              value: e.target.value,
-                            },
-                          })
-                        }
-                        placeholder="ten.ban@gmail.com"
-                        className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                      />
-                      <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#64748B]">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(profile.basics?.email?.sensitive)}
-                          onChange={(e) =>
-                            updateBasicsLocal({
-                              email: {
-                                ...(profile.basics?.email || { value: '', maskMode: 'partial' }),
-                                sensitive: e.target.checked,
-                              },
-                            })
-                          }
-                          className="rounded border-[#CBD5E1] text-[#2563EB]"
-                        />
-                        <ShieldCheck size={12} className="text-[#2563EB]" />
-                        Che bớt khi chia sẻ CV công khai
-                      </label>
-                    </div>
-
-                    <div>
-                      <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
-                        <Phone size={13} className="text-[#64748B]" /> Số điện thoại
-                      </label>
-                      <input
-                        value={profile.basics?.phone?.value ?? ''}
-                        onChange={(e) =>
-                          updateBasicsLocal({
-                            phone: {
-                              ...(profile.basics?.phone || { sensitive: true, maskMode: 'hide' }),
-                              value: e.target.value,
-                            },
-                          })
-                        }
-                        placeholder="0901 234 567"
-                        className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                      />
-                      <label className="mt-2 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#64748B]">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(profile.basics?.phone?.sensitive)}
-                          onChange={(e) =>
-                            updateBasicsLocal({
-                              phone: {
-                                ...(profile.basics?.phone || { value: '', maskMode: 'hide' }),
-                                sensitive: e.target.checked,
-                              },
-                            })
-                          }
-                          className="rounded border-[#CBD5E1] text-[#2563EB]"
-                        />
-                        <ShieldCheck size={12} className="text-[#2563EB]" />
-                        Ẩn số điện thoại khi công khai
-                      </label>
-                    </div>
-                  </div>
-
-                  <div className="space-y-4 border-t border-[#F1F5F9] pt-5">
-                    <div>
-                      <label className="mb-1.5 block font-semibold text-[#334155]">
-                        GitHub Username
-                      </label>
-                      <div className="flex h-9.5 overflow-hidden rounded-md border border-[#CBD5E1] focus-within:border-[#2563EB] sm:max-w-md">
-                        <span className="flex items-center border-r border-[#E2E8F0] bg-[#F8FAFC] px-3 font-mono text-xs text-[#64748B]">
-                          github.com/
-                        </span>
-                        <input
-                          value={ghUsername}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setGhUsername(val);
-                            const clean = extractGithubUsername(val);
-                            updateBasicsLocal({ github: clean ? `github.com/${clean}` : '' });
-                          }}
-                          placeholder="username"
-                          className="min-w-0 flex-1 px-3 font-mono text-xs text-[#0F172A] focus:outline-none"
-                        />
-                      </div>
-                      <p className="mt-1 text-[11px] text-[#94A3B8]">
-                        Dùng để lọc chính xác commit đóng góp của bạn khi quét kho mã nguồn ở tab Dự án.
-                      </p>
-                    </div>
-
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <div>
-                        <label className="mb-1.5 block font-semibold text-[#334155]">LinkedIn</label>
-                        <input
-                          value={profile.basics?.linkedin || ''}
-                          onChange={(e) => updateBasicsLocal({ linkedin: e.target.value })}
-                          placeholder="linkedin.com/in/ten-cua-ban"
-                          className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1.5 flex items-center gap-1.5 font-semibold text-[#334155]">
-                          <Globe size={13} className="text-[#64748B]" /> Website / Portfolio
-                        </label>
-                        <input
-                          value={profile.basics?.website || ''}
-                          onChange={(e) => updateBasicsLocal({ website: e.target.value })}
-                          placeholder="https://portfolio.dev"
-                          className="h-9.5 w-full rounded-md border border-[#CBD5E1] px-3 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <VaultContactTab
+                basics={profile.basics || {}}
+                industryId={industryId}
+                ghUsername={ghUsername}
+                onChangeGhUsername={handleChangeGithubUsername}
+                onUpdateBasics={updateBasicsLocal}
+              />
             )}
 
-            {/* TAB 3: KINH NGHIỆM LÀM VIỆC */}
             {tab === 'experiences' && (
               <VaultCollectionTab
                 kind="experiences"
                 entries={experiences}
-                onCreate={() => openCreateModal('experiences')}
-                onEdit={(entry) => openEditModal('experiences', entry)}
+                onCreate={() => openCreateDrawer('experiences')}
+                onEdit={(entry) => openEditDrawer('experiences', entry)}
                 onDelete={(id, title) => deleteEntry('experiences', id, title)}
               />
             )}
 
-            {/* TAB 4: DỰ ÁN CÁ NHÂN & GITHUB */}
             {tab === 'projects' && (
               <VaultProjectsTab
+                industryId={industryId}
                 projects={projects}
                 ghUsername={ghUsername}
-                onChangeGhUsername={(val) => setGhUsername(val)}
+                onChangeGhUsername={handleChangeGithubUsername}
                 repoInput={repoInput}
                 onChangeRepoInput={(val) => setRepoInput(val)}
                 loadingRepos={loadingRepos}
@@ -780,24 +716,22 @@ export const VaultPage: React.FC = () => {
                 lastSyncReport={lastSyncReport}
                 onFetchRepos={fetchGithubRepos}
                 onSyncRepo={syncRepoViaPlaywright}
-                onCreateManual={() => openCreateModal('projects')}
-                onEditProject={(entry) => openEditModal('projects', entry)}
+                onCreateManual={() => openCreateDrawer('projects')}
+                onEditProject={(entry) => openEditDrawer('projects', entry)}
                 onDeleteProject={(id, name) => deleteEntry('projects', id, name)}
               />
             )}
 
-            {/* TAB 5: HỌC VẤN */}
             {tab === 'educations' && (
               <VaultCollectionTab
                 kind="educations"
                 entries={educations}
-                onCreate={() => openCreateModal('educations')}
-                onEdit={(entry) => openEditModal('educations', entry)}
+                onCreate={() => openCreateDrawer('educations')}
+                onEdit={(entry) => openEditDrawer('educations', entry)}
                 onDelete={(id, title) => deleteEntry('educations', id, title)}
               />
             )}
 
-            {/* TAB 6: KỸ NĂNG CHUYÊN MÔN */}
             {tab === 'skills' && (
               <div className="space-y-5">
                 <div className="border-b border-[#E2E8F0] pb-4">
@@ -806,23 +740,23 @@ export const VaultPage: React.FC = () => {
                     <span>Kỹ năng chuyên môn</span>
                   </h2>
                   <p className="mt-1 text-xs text-[#64748B]">
-                    Chọn nhanh các công nghệ và kỹ năng theo nhóm bên dưới hoặc gõ thêm kỹ năng riêng của bạn.
+                    Các nhóm kỹ năng gợi ý đã được ưu tiên sắp xếp theo lĩnh vực{' '}
+                    <strong className="text-[#0F172A]">{industryMeta.label}</strong> — bạn vẫn có thể chọn từ nhóm khác hoặc tự nhập thêm.
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-[#E2E8F0] bg-white p-5 text-xs shadow-2xs">
+                <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs shadow-2xs">
                   <TagListInput
                     values={skills}
                     onChange={(vals) => updateTagCollectionLocal('skills', vals)}
                     placeholder="Gõ thêm kỹ năng rồi nhấn Enter hoặc dấu phẩy..."
-                    suggestionGroups={SKILL_SUGGESTION_GROUPS}
+                    suggestionGroups={skillGroups}
                     suggestionHeading="Chọn nhanh theo nhóm kỹ năng"
                   />
                 </div>
               </div>
             )}
 
-            {/* TAB 7: NGÔN NGỮ */}
             {tab === 'languages' && (
               <VaultLanguagesTab
                 values={languages}
@@ -833,45 +767,113 @@ export const VaultPage: React.FC = () => {
         </div>
       </main>
 
-      {/* Shared Add/Edit Collection Entry Modal */}
-      <Modal
+      {/* Sticky bottom notification bar whenever local edits haven't been saved */}
+      <UnsavedChangesBar
+        visible={dirty}
+        saving={saving}
+        message="Bạn có thay đổi trong Hồ sơ gốc chưa được lưu"
+        onSave={saveProfile}
+        onDiscard={discardUnsavedChanges}
+      />
+
+      {/* Slide-over Right Drawer with 2-Step Guided Form for Experiences / Projects / Educations */}
+      <SlideDrawer
         open={Boolean(editingEntry)}
         onClose={() => !savingEntry && setEditingEntry(null)}
         closeDisabled={savingEntry}
+        size="xl"
+        icon={drawerIcon}
         title={
           editingEntry
-            ? `${editingEntry.entryId ? 'Chỉnh sửa' : 'Thêm'} ${REPEATER_SOURCE_META[editingEntry.source].label}`
+            ? `${editingEntry.entryId ? 'Chỉnh sửa' : 'Thêm'} ${
+                editingEntry.source === 'projects'
+                  ? industryMeta.projectTabLabel
+                  : REPEATER_SOURCE_META[editingEntry.source].label
+              }`
             : ''
         }
-        maxWidth="xl"
+        subtitle={`Điền gọn từng bước — biểu mẫu đã tự động tối ưu gợi ý cho ngành ${industryMeta.shortLabel}.`}
+        steps={drawerSteps}
+        currentStep={drawerStep}
+        onStepClick={(idx) => setDrawerStep(idx === 1 ? 1 : 0)}
         footer={
-          <div className="flex w-full justify-end gap-2">
-            <button
-              type="button"
-              disabled={savingEntry}
-              onClick={() => setEditingEntry(null)}
-              className="rounded-md border border-[#CBD5E1] px-3.5 py-1.5 text-xs font-medium text-[#475569] hover:text-[#0F172A]"
-            >
-              Hủy
-            </button>
-            <button
-              type="button"
-              disabled={savingEntry}
-              onClick={handleSaveEntryModal}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
-            >
-              {savingEntry && <Loader2 size={13} className="animate-spin" />}
-              Lưu vào Hồ sơ gốc
-            </button>
+          <div className="flex w-full items-center justify-between gap-2">
+            <div>
+              {drawerStep === 1 ? (
+                <button
+                  type="button"
+                  disabled={savingEntry}
+                  onClick={() => setDrawerStep(0)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:border-[#0F172A] hover:text-[#0F172A] disabled:opacity-40"
+                >
+                  <ArrowLeft size={13} /> Quay lại bước 1
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingEntry}
+                  onClick={() => setEditingEntry(null)}
+                  className="rounded-md border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#475569] hover:text-[#0F172A] disabled:opacity-40"
+                >
+                  Hủy
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {drawerStep === 0 ? (
+                <>
+                  {editingEntry?.entryId && (
+                    <button
+                      type="button"
+                      disabled={savingEntry}
+                      onClick={() => handleSaveEntryDrawer()}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8] disabled:opacity-40"
+                    >
+                      {savingEntry && <Loader2 size={13} className="animate-spin" />}
+                      Lưu nhanh
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDrawerStep(1)}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8]"
+                  >
+                    Tiếp tục <ArrowRight size={13} />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingEntry}
+                  onClick={() => handleSaveEntryDrawer()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                >
+                  {savingEntry ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                  <span>Lưu vào Hồ sơ gốc</span>
+                </button>
+              )}
+            </div>
           </div>
         }
       >
         {editingEntry && (
-          <form onSubmit={handleSaveEntryModal}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (drawerStep === 0) setDrawerStep(1);
+              else handleSaveEntryDrawer(e);
+            }}
+          >
             <CollectionEntryForm
               source={editingEntry.source}
               fields={editingEntry.fields}
               showRepoUrl={editingEntry.source === 'projects'}
+              industryId={industryId}
+              step={drawerStep === 0 ? 1 : 2}
+              achievementSuggestions={
+                editingEntry.source === 'educations' ? [] : achievementChips
+              }
               onChangeField={(field, val) =>
                 setEditingEntry((prev) =>
                   prev ? { ...prev, fields: { ...prev.fields, [field]: val } } : null,
@@ -880,7 +882,7 @@ export const VaultPage: React.FC = () => {
             />
           </form>
         )}
-      </Modal>
+      </SlideDrawer>
     </div>
   );
 };

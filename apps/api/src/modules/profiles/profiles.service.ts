@@ -46,6 +46,7 @@ export class ProfilesService {
     const user = await this.userModel.findById(objectId);
     const defaultProfile: MasterProfileData = ZodProfileSchema.parse({
       basics: {
+        industry: 'general',
         fullName: user?.fullName || '',
         headline: '',
         summary: '',

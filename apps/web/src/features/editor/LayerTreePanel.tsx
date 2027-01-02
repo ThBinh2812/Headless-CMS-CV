@@ -18,7 +18,6 @@ import {
   Unlock,
 } from 'lucide-react';
 import { useCanvasStore } from '../../stores/canvas.store';
-import { AddBlockModal } from './AddBlockModal';
 import { NodeTypeIcon, SHORT_TYPE_LABELS } from './NodeTypeIcon';
 
 export const LayerTreePanel: React.FC = () => {
@@ -290,8 +289,6 @@ export const LayerTreePanel: React.FC = () => {
           </button>
         </div>
       </div>
-
-      <AddBlockModal />
 
       <div className="studio-scroll flex-1 overflow-y-auto">
         <div className="sticky top-0 z-10 flex items-stretch border-b border-[#E2E8F0] bg-white text-[10px] font-semibold tracking-wider text-[#94A3B8] uppercase">

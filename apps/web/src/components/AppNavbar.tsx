@@ -3,7 +3,6 @@ import { Link, useLocation } from 'react-router-dom';
 import {
   ChevronDown,
   FileText,
-  FolderGit2,
   Loader2,
   LogOut,
   UserCheck,
@@ -64,7 +63,7 @@ export const AppNavbar: React.FC<AppNavbarProps> = ({ rightSlot }) => {
 
   const navItems = [
     { to: '/', label: 'Danh sách CV' },
-    { to: '/vault', label: 'Hồ sơ gốc & Dự án' },
+    { to: '/vault', label: 'Hồ sơ gốc' },
   ];
 
   const handleLogout = async () => {
@@ -184,7 +183,7 @@ export const AppNavbar: React.FC<AppNavbarProps> = ({ rightSlot }) => {
                       onClick={() => setMenuOpen(false)}
                       className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs text-[#334155] transition hover:bg-[#F8FAFC] hover:text-[#0F172A]"
                     >
-                      <FolderGit2 size={14} className="text-[#64748B]" /> Hồ sơ gốc & Dự án GitHub
+                      <UserRound size={14} className="text-[#64748B]" /> Hồ sơ gốc của tôi
                     </Link>
 
                     <div className="my-1 h-px bg-[#F1F5F9]" />

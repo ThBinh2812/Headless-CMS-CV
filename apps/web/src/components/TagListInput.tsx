@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
 
 export interface TagSuggestionGroup {
@@ -28,7 +28,14 @@ export const TagListInput: React.FC<TagListInputProps> = ({
   suggestionHeading = 'Chọn nhanh thẻ gợi ý',
 }) => {
   const [draft, setDraft] = useState('');
-  const [activeGroupId, setActiveGroupId] = useState<string>(suggestionGroups?.[0]?.id || '');
+  const firstGroupId = suggestionGroups?.[0]?.id || '';
+  const [activeGroupId, setActiveGroupId] = useState<string>(firstGroupId);
+
+  useEffect(() => {
+    if (firstGroupId) {
+      setActiveGroupId(firstGroupId);
+    }
+  }, [firstGroupId]);
 
   const normalizedSet = new Set(values.map((v) => v.toLowerCase()));
 

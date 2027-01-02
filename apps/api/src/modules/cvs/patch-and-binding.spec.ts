@@ -5,14 +5,19 @@ import {
   BUILT_IN_TEMPLATES,
   canDropIntoContainer,
   CanvasNodeSchema,
+  collectNodeTranslatableScope,
   collectScopedNodeDetails,
+  computeTranslatableFingerprint,
   CvDocumentState,
+  detectCvLanguage,
   detectFabricatedCvFields,
   getNodeDragPolicy,
   instantiateBlockPreset,
+  isNodeTranslatable,
   removeFabricatedItemByPath,
   resolveBindingValue,
   sanitizeDataStoreForPublic,
+  translateStandardHeading,
   validateLayoutSanity,
 } from '@cv-cms/shared';
 
@@ -309,5 +314,27 @@ describe('Shared CMS Engine — Flat Node Patches, Drag Policy & Token-Efficient
     const afterEdit = removeFabricatedItemByPath(audit.fabricatedFields, 'basics.phone');
     expect(afterEdit.some((f) => f.path === 'basics.phone')).toBe(false);
     expect(afterEdit.some((f) => f.path === 'experiences')).toBe(true);
+  });
+
+  it('detects CV language, scopes node translation cleanly, and fingerprints translatable content', () => {
+    expect(detectCvLanguage(sampleDoc)).toBe('vi');
+    expect(translateStandardHeading('KINH NGHIỆM LÀM VIỆC', 'en')).toBe('WORK EXPERIENCE');
+    expect(translateStandardHeading('WORK EXPERIENCE', 'vi')).toBe('KINH NGHIỆM LÀM VIỆC');
+
+    // Container section collects both its static heading and its bound repeater dataSource
+    const expScope = collectNodeTranslatableScope(sampleDoc, 'sec_experience');
+    expect(expScope.staticNodes.some((n) => n.nodeId === 'main_exp_title')).toBe(true);
+    expect(expScope.dataPaths).toContain('experiences');
+    expect(isNodeTranslatable(sampleDoc, 'sec_experience')).toBe(true);
+
+    // Pure decorative Divider or email contact item is NOT marked translatable
+    expect(isNodeTranslatable(sampleDoc, 'c_email')).toBe(false);
+
+    // Fingerprint detects content edits accurately
+    const fp1 = computeTranslatableFingerprint(sampleDoc);
+    const modified = applyPatchOperations(sampleDoc, [
+      { op: 'update_data_store', path: 'basics.headline', value: 'Staff Engineer' },
+    ]);
+    expect(computeTranslatableFingerprint(modified)).not.toBe(fp1);
   });
 });

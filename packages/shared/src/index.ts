@@ -5,5 +5,7 @@ export * from './utils/binding';
 export * from './utils/drag-policy';
 export * from './utils/layout-outline';
 export * from './utils/ai-fabrication';
+export * from './utils/industries';
+export * from './utils/cv-language';
 export * from './templates/built-in-templates';
 export * from './templates/block-presets';

@@ -4,7 +4,12 @@ import { Request, Response } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AgentService } from './agent.service';
-import { CopilotEditDto, GenerateCvDto, SyncGithubRepoDto } from './dto/agent.dto';
+import {
+  CopilotEditDto,
+  GenerateCvDto,
+  SyncGithubRepoDto,
+  TranslateCvDto,
+} from './dto/agent.dto';
 
 @ApiTags('LangChain AI Agent (JD-to-CV & Canvas ReAct Agent)')
 @ApiBearerAuth()
@@ -143,6 +148,20 @@ export class AgentController {
     } finally {
       if (!res.writableEnded) res.end();
     }
+  }
+
+  @Post('cvs/:cvId/translate')
+  translateCv(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('cvId') cvId: string,
+    @Body() body: TranslateCvDto,
+    @Req() req: Request,
+  ) {
+    const abortController = new AbortController();
+    req.on('close', () => {
+      if (!resFinished(req)) abortController.abort();
+    });
+    return this.agentService.translateCv(user.userId, cvId, body, abortController.signal);
   }
 }
 

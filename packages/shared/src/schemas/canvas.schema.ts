@@ -168,6 +168,7 @@ export type MasterCollection = z.infer<typeof MasterCollectionSchema>;
 export const MasterProfileSchema = z.object({
   basics: z
     .object({
+      industry: z.string().default('general'),
       fullName: z.string().default(''),
       headline: z.string().default(''),
       summary: z.string().default(''),

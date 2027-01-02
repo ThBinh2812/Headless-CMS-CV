@@ -4,10 +4,15 @@ import { AIMessage, HumanMessage } from '@langchain/core/messages';
 import { createReactAgent } from '@langchain/langgraph/prebuilt';
 import {
   buildLayoutOutline,
+  collectFullCvStaticNodes,
+  collectNodeTranslatableScope,
   CvDocumentState,
+  CvLanguageCode,
   detectFabricatedCvFields,
+  getValueByPath,
   LayoutBlueprintId,
   PatchOperation,
+  translateStandardHeading,
 } from '@cv-cms/shared';
 import { Model, Types } from 'mongoose';
 import { CvsService } from '../cvs/cvs.service';
@@ -21,6 +26,7 @@ import {
   GenerateCvDto,
   ProgressCallback,
   SyncGithubRepoDto,
+  TranslateCvDto,
 } from './dto/agent.dto';
 import { CANVAS_AGENT_SYSTEM_PROMPT } from './prompts/canvas-agent.prompt';
 import { AgentSession, AgentSessionDoc } from './schemas/agent-session.schema';
@@ -665,6 +671,182 @@ Return STRICT valid JSON:
       applied: Boolean(payload.autoApply && operations.length > 0),
       cv: updatedDoc,
       llmMode: this.llm.isConfigured() ? 'langchain_react_agent' : 'fallback_offline',
+    };
+  }
+
+  /**
+   * 4. Fast, single-shot CV Translation (Full CV bilingual swap OR single selected node/section).
+   * Preserves all {{...}} bindings, IDs, tech stacks, contact details, and exact layout geometry.
+   */
+  async translateCv(
+    userId: string,
+    cvId: string,
+    payload: TranslateCvDto,
+    signal?: AbortSignal,
+  ) {
+    const dbDoc = await this.cvsService.getByIdForOwner(userId, cvId);
+    const workingDoc: CvDocumentState = {
+      title: payload.currentState?.title ?? dbDoc.title,
+      slug: dbDoc.slug,
+      visibility: dbDoc.visibility,
+      hideSensitiveOnPublic: dbDoc.hideSensitiveOnPublic,
+      templateSlug: payload.currentState?.templateSlug ?? dbDoc.templateSlug,
+      theme: (payload.currentState?.theme ?? dbDoc.theme) as any,
+      dataStore: payload.currentState?.dataStore ?? dbDoc.dataStore ?? {},
+      pages: (payload.currentState?.pages ?? dbDoc.pages) as any,
+      nodes: (payload.currentState?.nodes ?? dbDoc.nodes) as any,
+    };
+
+    const targetLanguage: CvLanguageCode = payload.targetLanguage || 'en';
+    const scope = payload.scope === 'node' ? 'node' : 'full';
+
+    const staticNodesMap: Record<string, string> = {};
+    const dataPathsMap: Record<string, any> = {};
+
+    const FULL_DATA_PATHS = [
+      'basics.headline',
+      'basics.summary',
+      'basics.location',
+      'skills',
+      'languages',
+      'experiences',
+      'projects',
+      'educations',
+    ];
+
+    if (scope === 'node') {
+      if (!payload.nodeId || !workingDoc.nodes[payload.nodeId]) {
+        return {
+          targetLanguage,
+          scope,
+          operations: [],
+          translatedCount: 0,
+          message: 'Không tìm thấy khối cần dịch.',
+        };
+      }
+      const nodeScope = collectNodeTranslatableScope(workingDoc, payload.nodeId);
+      for (const item of nodeScope.staticNodes) {
+        staticNodesMap[item.nodeId] = item.content;
+      }
+      for (const p of nodeScope.dataPaths) {
+        const val = getValueByPath(workingDoc.dataStore || {}, p);
+        const hasVal = Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0;
+        if (hasVal) dataPathsMap[p] = val;
+      }
+    } else {
+      for (const item of collectFullCvStaticNodes(workingDoc)) {
+        staticNodesMap[item.nodeId] = item.content;
+      }
+      for (const p of FULL_DATA_PATHS) {
+        const val = getValueByPath(workingDoc.dataStore || {}, p);
+        const hasVal = Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0;
+        if (hasVal) dataPathsMap[p] = val;
+      }
+    }
+
+    const staticKeys = Object.keys(staticNodesMap);
+    const dataKeys = Object.keys(dataPathsMap);
+    if (staticKeys.length === 0 && dataKeys.length === 0) {
+      return {
+        targetLanguage,
+        scope,
+        operations: [],
+        translatedCount: 0,
+        message: 'Không có nội dung văn bản cần dịch trong phạm vi đã chọn.',
+      };
+    }
+
+    const langNameMap: Record<CvLanguageCode, string> = {
+      vi: 'Vietnamese (Tiếng Việt)',
+      en: 'English',
+      ja: 'Japanese (日本語)',
+      ko: 'Korean (한국어)',
+    };
+    const targetLangLabel = langNameMap[targetLanguage] || 'English';
+
+    let translatedStatic: Record<string, string> = {};
+    let translatedData: Record<string, any> = {};
+
+    if (this.llm.isConfigured()) {
+      try {
+        const llmRes = await this.llm.invokeJson<{
+          staticNodes?: Record<string, string>;
+          dataPaths?: Record<string, any>;
+        }>(
+          `You are a professional bilingual resume translator.
+Translate the provided CV JSON into natural, concise, executive-level ${targetLangLabel}.
+STRICT RULES:
+1. Preserve EVERY JSON key in "staticNodes" and "dataPaths", AND preserve every object key & "id" field inside arrays (experiences/projects/educations).
+2. Keep international tech terms, tools, frameworks, certifications, and brand names intact (e.g. TypeScript, React, NestJS, Docker, CRM, KPI, IELTS 7.5, SAP ERP, Figma).
+3. Translate section headings, job roles, periods (e.g. "Hiện tại" <-> "Present"), proficiency descriptions (e.g. "Bản ngữ" <-> "Native"), summaries, bullet points, degrees, and school names naturally for ${targetLangLabel}.
+4. Preserve ALL-CAPS styling on headings (e.g. "KINH NGHIỆM LÀM VIỆC" -> "WORK EXPERIENCE").
+5. Return ONLY valid JSON with the exact shape: { "staticNodes": { ... }, "dataPaths": { ... } }.`,
+          JSON.stringify({
+            targetLanguage: targetLangLabel,
+            staticNodes: staticNodesMap,
+            dataPaths: dataPathsMap,
+          }),
+          signal,
+        );
+
+        if (llmRes?.staticNodes && typeof llmRes.staticNodes === 'object') {
+          translatedStatic = llmRes.staticNodes;
+        }
+        if (llmRes?.dataPaths && typeof llmRes.dataPaths === 'object') {
+          translatedData = llmRes.dataPaths;
+        }
+      } catch (err) {
+        this.logger.warn(`CV translation LLM call failed, using heading fallback: ${(err as Error).message}`);
+      }
+    }
+
+    const operations: PatchOperation[] = [];
+
+    // 1. Apply translated static headings/texts (with deterministic dictionary fallback)
+    for (const nodeId of staticKeys) {
+      const original = staticNodesMap[nodeId];
+      const aiText = typeof translatedStatic[nodeId] === 'string' ? translatedStatic[nodeId].trim() : '';
+      const finalText = aiText || translateStandardHeading(original, targetLanguage) || '';
+      if (finalText && finalText !== original) {
+        operations.push({
+          op: 'update_node',
+          nodeId,
+          patch: { content: finalText },
+        });
+      }
+    }
+
+    // 2. Apply translated dataStore paths (strictly type-checked against original shape)
+    for (const path of dataKeys) {
+      const original = dataPathsMap[path];
+      const candidate = translatedData[path];
+      if (candidate === undefined || candidate === null) continue;
+      if (Array.isArray(original) && !Array.isArray(candidate)) continue;
+      if (typeof original === 'string' && typeof candidate !== 'string') continue;
+
+      operations.push({
+        op: 'update_data_store',
+        path,
+        value: candidate,
+      });
+    }
+
+    if (scope === 'full') {
+      operations.push({
+        op: 'update_data_store',
+        path: '_cvLanguage',
+        value: targetLanguage,
+      });
+    }
+
+    return {
+      targetLanguage,
+      scope,
+      operations,
+      translatedCount: operations.filter(
+        (op) => !(op.op === 'update_data_store' && op.path === '_cvLanguage'),
+      ).length,
+      llmMode: this.llm.isConfigured() ? 'langchain_direct_json' : 'fallback_offline',
     };
   }
 
