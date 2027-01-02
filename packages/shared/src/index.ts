@@ -4,5 +4,6 @@ export * from './registry/component-registry';
 export * from './utils/binding';
 export * from './utils/drag-policy';
 export * from './utils/layout-outline';
+export * from './utils/ai-fabrication';
 export * from './templates/built-in-templates';
 export * from './templates/block-presets';

@@ -1,8 +1,10 @@
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import {
+  AiFabricatedItem,
   applyPatchOperations,
   buildLayoutOutline,
   CvDocumentState,
+  detectFabricatedCvFields,
   PatchOperation,
   PatchOperationSchema,
   validateLayoutSanity,
@@ -17,6 +19,7 @@ export interface CanvasAgentProposal {
   versionSummary: string;
   operations: PatchOperation[];
   sampleCollections: string[];
+  fabricatedFields: AiFabricatedItem[];
 }
 
 export interface CanvasAgentSavedResult {
@@ -96,13 +99,16 @@ export function buildDefaultVersionSummary(ops: PatchOperation[]): string {
         ? '2 cột Sidebar'
         : bp.blueprint === 'two-column-balanced'
           ? '2 cột cân bằng'
-          : '1 cột ATS';
+          : '1 cột cổ điển';
     parts.push(`Dựng bố cục ${label}`);
   }
   const hasTheme = ops.some((o) => o.op === 'update_theme');
   if (hasTheme) parts.push('đổi bảng màu/phông chữ');
   const dataCount = ops.filter(
-    (o) => o.op === 'update_data_store' && o.path !== '_sampleCollections',
+    (o) =>
+      o.op === 'update_data_store' &&
+      o.path !== '_sampleCollections' &&
+      o.path !== '_aiFabricatedFields',
   ).length;
   if (dataCount > 0) parts.push(`cập nhật ${dataCount} mục nội dung`);
   const nodeOps = ops.filter(
@@ -126,6 +132,21 @@ export function buildDefaultVersionSummary(ops: PatchOperation[]): string {
  * propose_canvas_patches, and save_cv.
  */
 export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStructuredTool[] {
+  let cachedProfileDataStore: Record<string, any> | null = null;
+  let fetchedJdInSession: {
+    url: string;
+    title: string;
+    company?: string;
+    text: string;
+  } | null = null;
+
+  const ensureProfileDataStore = async (): Promise<Record<string, any>> => {
+    if (cachedProfileDataStore) return cachedProfileDataStore;
+    const profile = await ctx.profilesService.getOrCreate(ctx.userId);
+    cachedProfileDataStore = ctx.profilesService.toCvDataStore(profile);
+    return cachedProfileDataStore;
+  };
+
   const inspectCanvasTool = new DynamicStructuredTool({
     name: 'inspect_canvas',
     description:
@@ -145,6 +166,13 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         themeColors: ctx.workingDoc.theme?.tokens?.colors || {},
         themeFonts: ctx.workingDoc.theme?.tokens?.fonts || {},
         currentDataStoreSummary: summarizeDataStore(ctx.workingDoc.dataStore),
+        targetJobContext: ctx.workingDoc.targetJob?.rawJd
+          ? {
+              title: ctx.workingDoc.targetJob.title,
+              company: ctx.workingDoc.targetJob.company,
+              rawJdSnippet: String(ctx.workingDoc.targetJob.rawJd).slice(0, 1200),
+            }
+          : null,
       });
     },
   });
@@ -156,8 +184,7 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
     schema: z.object({}) as any,
     func: async () => {
       ctx.onProgress?.('read_master_profile', 'Đang đọc Hồ sơ gốc & dự án đã lưu...');
-      const profile = await ctx.profilesService.getOrCreate(ctx.userId);
-      const fromProfile = ctx.profilesService.toCvDataStore(profile);
+      const fromProfile = await ensureProfileDataStore();
       const basicsInfo = summarizeBasicsAvailability(fromProfile.basics);
 
       const emptyCollections: string[] = [];
@@ -179,7 +206,7 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         availableCollections,
         emptyCollections,
         guidance:
-          'Luôn ưu tiên sử dụng realBasics và availableCollections. Với các trường trong missingBasicFields hoặc emptyCollections, bạn được phép tự tạo nội dung mẫu sát ngành nghề để hoàn thiện CV và liệt kê tên collection mẫu đó vào sampleCollections khi gọi propose_canvas_patches.',
+          'Luôn ưu tiên sử dụng realBasics và availableCollections. KHÔNG tự bịa số điện thoại, email, link GitHub/LinkedIn/Website ảo khi thiếu trong realBasics (hãy để trống). Với các mục chuyên môn trong emptyCollections hoặc headline/summary còn trống, bạn được phép dựng nội dung mẫu sát ngành nghề để hoàn thiện CV và BẮT BUỘC ghi chú chi tiết vào fabricatedNotes & sampleCollections khi gọi propose_canvas_patches.',
       });
     },
   });
@@ -207,7 +234,7 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
   const readUrlTool = new DynamicStructuredTool({
     name: 'read_url',
     description:
-      'Mở trình duyệt Playwright để đọc nội dung sạch từ một đường dẫn web (link tin tuyển dụng JD, portfolio, hoặc link GitHub repository công khai).',
+      'Mở trình duyệt đọc nội dung sạch từ một đường dẫn web (link tin tuyển dụng JD, portfolio, hoặc link GitHub repository công khai).',
     schema: z.object({
       url: z.string().describe('Đường dẫn http/https cần đọc'),
       githubUsername: z
@@ -243,10 +270,17 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
           });
         }
         const page = await ctx.webReader.readWebPage(url, ctx.signal);
+        fetchedJdInSession = {
+          url: page.finalUrl,
+          title: page.extractedJobTitle || page.title,
+          company: page.extractedCompany,
+          text: page.text,
+        };
         return JSON.stringify({
           kind: 'web_page',
           url: page.finalUrl,
-          title: page.title,
+          title: page.extractedJobTitle || page.title,
+          company: page.extractedCompany || undefined,
           content: page.text,
         });
       } catch (err) {
@@ -324,19 +358,33 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         .describe(
           'Liệt kê những danh sách (experiences, projects, educations) mà bạn đã tự tạo nội dung mẫu vì Hồ sơ gốc đang trống',
         ),
+      fabricatedNotes: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Danh sách ghi chú ngắn bằng tiếng Việt nêu rõ bất kỳ thông tin, kỹ năng, số liệu ước lượng hoặc mục mẫu nào bạn đã tự tạo/bổ sung ngoài Hồ sơ gốc để người dùng tự kiểm tra và chỉnh sửa lại (KHÔNG ghi tên biến kỹ thuật)',
+        ),
+      jdTitle: z
+        .string()
+        .optional()
+        .describe('Tên vị trí tuyển dụng trích từ JD (nếu đang dựng CV theo JD)'),
     }) as any,
     func: async ({
       explanation,
       versionSummary,
       operationsJson,
       sampleCollections,
+      fabricatedNotes,
+      jdTitle,
     }: {
       explanation: string;
       versionSummary: string;
       operationsJson: string;
       sampleCollections?: Array<'experiences' | 'projects' | 'educations'>;
+      fabricatedNotes?: string[];
+      jdTitle?: string;
     }) => {
-      ctx.onProgress?.('validate_patches', 'Đang kiểm tra bố cục A4 & dữ liệu đề xuất...');
+      ctx.onProgress?.('validate_patches', 'Đang kiểm tra bố cục A4 & đối chiếu dữ liệu gốc...');
 
       let rawOps: unknown[];
       try {
@@ -359,21 +407,6 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
       }
 
       const finalOps: PatchOperation[] = [...parsed.data];
-      const normalizedSamples = Array.from(new Set(sampleCollections || []));
-
-      if (normalizedSamples.length > 0) {
-        const hasSampleOp = finalOps.some(
-          (op) => op.op === 'update_data_store' && op.path === '_sampleCollections',
-        );
-        if (!hasSampleOp) {
-          finalOps.push({
-            op: 'update_data_store',
-            path: '_sampleCollections',
-            value: normalizedSamples,
-          });
-        }
-      }
-
       const preview = applyPatchOperations(ctx.workingDoc, finalOps);
       const sanity = validateLayoutSanity(preview);
       if (!sanity.valid) {
@@ -386,6 +419,68 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         return 'ERROR: Trang CV sau khi áp dụng vẫn đang TRỐNG (0 khối hiển thị)! Bạn đã quên phát lệnh apply_layout_blueprint hoặc add_block_preset để dựng khung CV. Hãy bổ sung apply_layout_blueprint ở đầu mảng operations rồi gọi lại propose_canvas_patches.';
       }
 
+      // Deterministic audit against real Master Profile whenever AI updates CV content or declares sample data
+      const touchedDataStore = finalOps.some(
+        (op) =>
+          op.op === 'update_data_store' &&
+          op.path !== '_sampleCollections' &&
+          op.path !== '_aiFabricatedFields',
+      );
+      const declaredSamples = Array.from(new Set(sampleCollections || []));
+      const declaredNotes = Array.isArray(fabricatedNotes)
+        ? fabricatedNotes.map((n) => String(n || '').trim()).filter(Boolean)
+        : [];
+
+      let detectedSamples: string[] = [...declaredSamples];
+      let detectedFabricated: AiFabricatedItem[] = [];
+
+      if (touchedDataStore || declaredSamples.length > 0 || declaredNotes.length > 0) {
+        const realProfile = await ensureProfileDataStore();
+        const audit = detectFabricatedCvFields(
+          realProfile,
+          preview.dataStore,
+          declaredNotes,
+          declaredSamples,
+        );
+        detectedSamples = audit.sampleCollections;
+        detectedFabricated = audit.fabricatedFields;
+
+        // Keep `_sampleCollections` & `_aiFabricatedFields` synchronized in finalOps
+        const filteredOps = finalOps.filter(
+          (op) =>
+            !(
+              op.op === 'update_data_store' &&
+              (op.path === '_sampleCollections' || op.path === '_aiFabricatedFields')
+            ),
+        );
+        finalOps.length = 0;
+        finalOps.push(...filteredOps);
+
+        finalOps.push({
+          op: 'update_data_store',
+          path: '_sampleCollections',
+          value: detectedSamples,
+        });
+        finalOps.push({
+          op: 'update_data_store',
+          path: '_aiFabricatedFields',
+          value: detectedFabricated,
+        });
+      }
+
+      // Preserve JD context (without ATS scoring) if Agent read a JD link during this session
+      const hasExplicitTargetJobOp = finalOps.some((op) => op.op === 'update_target_job');
+      if (!hasExplicitTargetJobOp && fetchedJdInSession) {
+        finalOps.push({
+          op: 'update_target_job',
+          targetJob: {
+            title: jdTitle?.trim() || fetchedJdInSession.title || ctx.workingDoc.targetJob?.title || '',
+            company: fetchedJdInSession.company || ctx.workingDoc.targetJob?.company || '',
+            rawJd: fetchedJdInSession.text,
+          },
+        });
+      }
+
       const cleanVersionSummary =
         (versionSummary || '').trim().slice(0, 90) || buildDefaultVersionSummary(finalOps);
 
@@ -393,10 +488,11 @@ export function createCanvasAgentTools(ctx: CanvasAgentToolContext): DynamicStru
         explanation: explanation.trim(),
         versionSummary: cleanVersionSummary,
         operations: finalOps,
-        sampleCollections: normalizedSamples,
+        sampleCollections: detectedSamples,
+        fabricatedFields: detectedFabricated,
       });
 
-      return `SUCCESS: Đề xuất gồm ${finalOps.length} thao tác hợp lệ (${resultOutline.nodeCount} khối trên trang A4). Hãy trả lời cực kỳ súc tích (tối đa 2-3 câu ngắn, không lặp lại danh sách chi tiết) bằng tiếng Việt tự nhiên.`;
+      return `SUCCESS: Đề xuất gồm ${finalOps.length} thao tác hợp lệ (${resultOutline.nodeCount} khối trên trang A4${detectedFabricated.length > 0 ? `, đã ghi chú ${detectedFabricated.length} mục nội dung AI tự tạo/gợi ý cho người dùng kiểm tra` : ''}). Hãy trả lời cực kỳ súc tích (tối đa 2-3 câu ngắn, không lặp lại danh sách chi tiết) bằng tiếng Việt tự nhiên.`;
     },
   });
 

@@ -34,6 +34,7 @@ export interface InteractiveCanvasHandlers {
   flowDrag: FlowDragState | null;
   aiHighlightedNodeIds: string[];
   aiHighlightedPaths: string[];
+  aiRenderOrderMap: Record<string, number>;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
   onDoubleClickNode: (nodeId: string) => void;
@@ -680,6 +681,8 @@ export const CvNodeRenderer: React.FC<CvNodeRendererProps> = ({
       }
 
       const templateRootId = node.itemTemplateRootId || node.childrenIds[0];
+      const repeaterBaseOrder =
+        interactive && !itemContext ? interactive.aiRenderOrderMap[node.id] : undefined;
 
       return (
         <div
@@ -691,7 +694,18 @@ export const CvNodeRenderer: React.FC<CvNodeRendererProps> = ({
           }}
         >
           {items.map((item, idx) => (
-            <div key={item?.id || idx} style={{ width: '100%' }}>
+            <div
+              key={item?.id || idx}
+              className={repeaterBaseOrder !== undefined ? 'ai-block-render' : undefined}
+              style={
+                repeaterBaseOrder !== undefined
+                  ? ({
+                      width: '100%',
+                      '--ai-delay': `${Math.min(Math.round((repeaterBaseOrder + idx * 1.4) * 44), 1080)}ms`,
+                    } as React.CSSProperties)
+                  : { width: '100%' }
+              }
+            >
               {templateRootId && doc.nodes[templateRootId] ? (
                 <CvNodeRenderer
                   nodeId={templateRootId}
@@ -755,16 +769,19 @@ const InteractiveFlowChild: React.FC<{
 
   const nodeExpr = node.binding ?? node.content ?? '';
   const boundPath = extractSingleDataPath(nodeExpr);
+  const aiRenderOrder = interactive.aiRenderOrderMap[node.id];
+  const isAiCascade = aiRenderOrder !== undefined && node.type !== 'Repeater';
   const isAiUpdated = Boolean(
-    interactive.aiHighlightedNodeIds.includes(node.id) ||
-      (boundPath &&
-        interactive.aiHighlightedPaths.some(
-          (p) => boundPath === p || boundPath.startsWith(`${p}.`) || p.startsWith(`${boundPath}.`),
-        )) ||
-      (node.dataSource &&
-        interactive.aiHighlightedPaths.some(
-          (p) => node.dataSource === p || p.startsWith(`${node.dataSource}.`),
-        )),
+    !isAiCascade &&
+      (interactive.aiHighlightedNodeIds.includes(node.id) ||
+        (boundPath &&
+          interactive.aiHighlightedPaths.some(
+            (p) => boundPath === p || boundPath.startsWith(`${p}.`) || p.startsWith(`${boundPath}.`),
+          )) ||
+        (node.dataSource &&
+          interactive.aiHighlightedPaths.some(
+            (p) => node.dataSource === p || p.startsWith(`${node.dataSource}.`),
+          ))),
   );
 
   // Keep toolbar visible if the selected flow block sits right against the top edge of the A4 paper
@@ -822,7 +839,7 @@ const InteractiveFlowChild: React.FC<{
   return (
     <div
       ref={wrapperRef}
-      className={isAiUpdated ? 'ai-node-updated' : undefined}
+      className={isAiCascade ? 'ai-block-render' : isAiUpdated ? 'ai-node-updated' : undefined}
       data-flow-item-id={isDraggableFlow ? node.id : undefined}
       data-flow-parent-id={isDraggableFlow ? node.parentId || '' : undefined}
       onMouseDown={handleMouseDown}
@@ -841,6 +858,9 @@ const InteractiveFlowChild: React.FC<{
         }
       }}
       style={{
+        ...(isAiCascade
+          ? ({ '--ai-delay': `${Math.min(aiRenderOrder * 44, 960)}ms` } as React.CSSProperties)
+          : undefined),
         position: 'relative',
         width: containerIsRow ? undefined : '100%',
         flex: containerIsRow ? `${flexWeight} 1 0%` : undefined,

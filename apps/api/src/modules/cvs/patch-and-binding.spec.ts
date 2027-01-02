@@ -7,8 +7,10 @@ import {
   CanvasNodeSchema,
   collectScopedNodeDetails,
   CvDocumentState,
+  detectFabricatedCvFields,
   getNodeDragPolicy,
   instantiateBlockPreset,
+  removeFabricatedItemByPath,
   resolveBindingValue,
   sanitizeDataStoreForPublic,
   validateLayoutSanity,
@@ -232,5 +234,80 @@ describe('Shared CMS Engine — Flat Node Patches, Drag Policy & Token-Efficient
     expect(rebuilt.dataStore.basics.headline).toBe('Full-Stack Developer');
     expect(rebuilt.dataStore._sampleCollections).toEqual(['experiences', 'projects']);
     expect(validateLayoutSanity(rebuilt).valid).toBe(true);
+  });
+
+  it('detects fabricated/sample AI fields deterministically against real Master Profile and clears on manual edit', () => {
+    const realProfile = {
+      basics: {
+        fullName: 'Khách dùng thử',
+        headline: '',
+        summary: '',
+        location: '',
+        email: { value: 'guest@moducv.local', sensitive: true, maskMode: 'partial' },
+        phone: { value: '', sensitive: true, maskMode: 'hide' },
+        github: '',
+        linkedin: '',
+        website: '',
+      },
+      skills: ['TypeScript', 'React'],
+      languages: [],
+      experiences: [],
+      projects: [
+        {
+          id: 'p_real',
+          name: 'ModuCV',
+          techStack: 'React, NestJS',
+          period: '2026',
+          bullets: ['Built headless canvas'],
+        },
+      ],
+      educations: [],
+    };
+
+    const aiGenerated = {
+      basics: {
+        fullName: 'Khách dùng thử',
+        headline: 'Full-Stack Developer',
+        summary: 'Kỹ sư phần mềm giàu kinh nghiệm...',
+        location: 'Cần Thơ, Việt Nam',
+        email: { value: 'guest@moducv.local', sensitive: true, maskMode: 'partial' },
+        phone: { value: '+84900000000', sensitive: true, maskMode: 'hide' },
+        github: 'https://github.com/guest-it-erp',
+        linkedin: '',
+        website: '',
+      },
+      skills: ['TypeScript', 'React', 'Oracle PL/SQL', 'C#'],
+      languages: ['Tiếng Việt', 'Tiếng Anh'],
+      experiences: [{ id: 'e1', role: 'Dev', company: 'ABC', period: '2024', bullets: ['...'] }],
+      projects: [realProfile.projects[0]],
+      educations: [],
+    };
+
+    const audit = detectFabricatedCvFields(realProfile, aiGenerated, [
+      'Ước lượng hiệu năng tăng 25% ở phần giới thiệu để bạn tham khảo.',
+    ]);
+
+    const paths = audit.fabricatedFields.map((f) => f.path);
+    // Must flag fake phone, github, location, generated headline/summary, extra skills, sample experiences & languages
+    expect(paths).toContain('basics.phone');
+    expect(paths).toContain('basics.github');
+    expect(paths).toContain('basics.location');
+    expect(paths).toContain('basics.headline');
+    expect(paths).toContain('basics.summary');
+    expect(paths).toContain('skills');
+    expect(paths).toContain('languages');
+    expect(paths).toContain('experiences');
+    // Must NOT flag truthful untouched email, guest fullName, or real project
+    expect(paths).not.toContain('basics.email');
+    expect(paths).not.toContain('basics.fullName');
+    expect(paths).not.toContain('projects');
+    expect(audit.sampleCollections).toEqual(['experiences']);
+    // Must preserve additional LLM-declared note
+    expect(audit.fabricatedFields.some((f) => f.note.includes('25%'))).toBe(true);
+
+    // Editing basics.phone clears its fabricated warning automatically
+    const afterEdit = removeFabricatedItemByPath(audit.fabricatedFields, 'basics.phone');
+    expect(afterEdit.some((f) => f.path === 'basics.phone')).toBe(false);
+    expect(afterEdit.some((f) => f.path === 'experiences')).toBe(true);
   });
 });

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { getCvFabricatedItems } from '@cv-cms/shared';
 import {
   ArrowLeft,
   Check,
@@ -19,6 +20,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { AiFabricationNotice } from '../../components/AiFabricationNotice';
 import { BrandLogo } from '../../components/AppNavbar';
 import { Modal } from '../../components/Modal';
 import { api } from '../../lib/api';
@@ -54,6 +56,7 @@ export const EditorPage: React.FC = () => {
     toggleGrid,
     toggleLeftSidebar,
     toggleRightSidebar,
+    dismissFabricatedNotices,
     triggerAiEntranceAnimation,
     updateMeta,
     updateNodeFrame,
@@ -68,6 +71,11 @@ export const EditorPage: React.FC = () => {
   const [versions, setVersions] = useState<any[]>([]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showPdfModal, setShowPdfModal] = useState(false);
+
+  const fabricatedItems = useMemo(
+    () => (doc ? getCvFabricatedItems(doc.dataStore) : []),
+    [doc],
+  );
 
   useEffect(() => {
     if (!id) return;
@@ -107,7 +115,9 @@ export const EditorPage: React.FC = () => {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave();
+        if (dirty) {
+          handleSave('Lưu chỉnh sửa thủ công');
+        }
         return;
       }
       if (!selectedNodeId || !doc?.nodes[selectedNodeId]) return;
@@ -172,20 +182,20 @@ export const EditorPage: React.FC = () => {
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#F1F5F9] text-[#0F172A]">
       {/* Deep Navy Professional Toolbar */}
-      <header className="flex h-13 shrink-0 items-center justify-between border-b border-[#1E294B] bg-[#131B36] px-4 text-white">
-        <div className="flex items-center gap-3">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-[#1E294B] bg-[#131B36] px-4 text-white">
+        <div className="flex min-w-0 items-center gap-3">
           <Link
             to="/"
-            className="flex items-center gap-2 text-xs font-semibold text-white/90 hover:text-white"
+            className="flex shrink-0 items-center gap-2 text-xs font-semibold text-white/90 hover:text-white"
           >
             <ArrowLeft size={14} className="text-[#94A3B8]" />
             <BrandLogo size="sm" />
           </Link>
-          <div className="h-4 w-px bg-white/15" />
-          <div className="relative inline-grid min-w-[160px] max-w-[360px] items-center">
+          <div className="h-4 w-px shrink-0 bg-white/15" />
+          <div className="relative inline-grid min-w-[120px] max-w-[200px] items-center overflow-hidden lg:max-w-[260px] xl:max-w-[320px]">
             <span
               aria-hidden="true"
-              className="invisible col-start-1 row-start-1 whitespace-pre px-2.5 py-1 text-xs font-medium"
+              className="invisible col-start-1 row-start-1 truncate whitespace-pre px-2.5 py-1 text-xs font-medium"
             >
               {doc.title || 'Tiêu đề CV'}
             </span>
@@ -193,29 +203,29 @@ export const EditorPage: React.FC = () => {
               title={doc.title}
               value={doc.title}
               onChange={(e) => updateMeta({ title: e.target.value })}
-              className="col-start-1 row-start-1 w-full rounded border border-transparent bg-transparent px-2.5 py-1 text-xs font-medium text-white hover:border-white/20 focus:border-[#2563EB] focus:bg-[#0D1328] focus:outline-none"
+              className="col-start-1 row-start-1 w-full min-w-0 truncate rounded border border-transparent bg-transparent px-2.5 py-1 text-xs font-medium text-white hover:border-white/20 focus:border-[#2563EB] focus:bg-[#0D1328] focus:outline-none"
             />
           </div>
           {saving ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#60A5FA]/35 bg-[#2563EB]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#BFDBFE]">
+            <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#60A5FA]/35 bg-[#2563EB]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#BFDBFE]">
               <Loader2 size={10} className="animate-spin" />
               Đang lưu
             </span>
           ) : saveError ? (
             <span
               title={saveError}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#F87171]/40 bg-[#DC2626]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#FECACA]"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#F87171]/40 bg-[#DC2626]/20 px-2.5 py-0.5 text-[11px] font-medium text-[#FECACA]"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-[#F87171]" />
               Lỗi lưu
             </span>
           ) : dirty ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#FBBF24]/40 bg-[#F59E0B]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#FDE68A]">
+            <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#FBBF24]/40 bg-[#F59E0B]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#FDE68A]">
               <span className="h-1.5 w-1.5 rounded-full bg-[#FBBF24]" />
               Chưa lưu
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1 rounded-full border border-[#34D399]/35 bg-[#10B981]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#6EE7B7]">
+            <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[#34D399]/35 bg-[#10B981]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#6EE7B7]">
               <Check size={11} />
               Đã lưu
             </span>
@@ -223,7 +233,7 @@ export const EditorPage: React.FC = () => {
         </div>
 
         {/* Center Canvas Controls */}
-        <div className="flex items-center gap-1 rounded-md border border-white/10 bg-[#0E152B] px-1.5 py-0.5 text-white/80">
+        <div className="flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-[#0E152B] px-1.5 py-0.5 text-white/80">
           <button
             onClick={undo}
             disabled={past.length === 0}
@@ -290,7 +300,7 @@ export const EditorPage: React.FC = () => {
             <Share2 size={14} />
           </button>
           <button
-            onClick={() => handleSave()}
+            onClick={() => handleSave('Lưu chỉnh sửa thủ công')}
             disabled={saving || !dirty}
             title={dirty ? 'Lưu thay đổi (Ctrl+S)' : 'Tất cả thay đổi đã được lưu'}
             className={`flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
@@ -343,30 +353,37 @@ export const EditorPage: React.FC = () => {
           <LayerTreePanel />
         )}
 
-        <main className="flex-1 overflow-auto bg-[#EDF1F7] p-10">
-          <div className="mx-auto flex flex-col items-center gap-10 pb-20">
-            {doc.pages.map((page) => (
-              <div key={page.id}>
-                <FreeformCanvas page={page} />
-                {doc.pages.length > 1 && (
-                  <button
-                    onClick={async () => {
-                      const ok = await confirmAction({
-                        title: `Xóa ${page.name}?`,
-                        description:
-                          'Toàn bộ khối nằm trên trang A4 này sẽ bị xóa khỏi bản CV hiện tại (bạn vẫn có thể nhấn Ctrl+Z để hoàn tác).',
-                        confirmLabel: 'Xóa trang',
-                        variant: 'danger',
-                      });
-                      if (ok) deletePage(page.id);
-                    }}
-                    className="mt-2 flex items-center gap-1 text-[11px] text-[#64748B] hover:text-[#DC2626]"
-                  >
-                    <Trash2 size={11} /> Xóa {page.name}
-                  </button>
-                )}
-              </div>
-            ))}
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[#EDF1F7]">
+          <AiFabricationNotice
+            items={fabricatedItems}
+            variant="banner"
+            onDismiss={dismissFabricatedNotices}
+          />
+          <div className="flex-1 overflow-auto p-10">
+            <div className="mx-auto flex flex-col items-center gap-10 pb-20">
+              {doc.pages.map((page) => (
+                <div key={page.id}>
+                  <FreeformCanvas page={page} />
+                  {doc.pages.length > 1 && (
+                    <button
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: `Xóa ${page.name}?`,
+                          description:
+                            'Toàn bộ khối nằm trên trang A4 này sẽ bị xóa khỏi bản CV hiện tại (bạn vẫn có thể nhấn Ctrl+Z để hoàn tác).',
+                          confirmLabel: 'Xóa trang',
+                          variant: 'danger',
+                        });
+                        if (ok) deletePage(page.id);
+                      }}
+                      className="mt-2 flex items-center gap-1 text-[11px] text-[#64748B] hover:text-[#DC2626]"
+                    >
+                      <Trash2 size={11} /> Xóa {page.name}
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         </main>
 
@@ -393,7 +410,8 @@ export const EditorPage: React.FC = () => {
       >
         <button
           onClick={async () => {
-            await handleSave(`Lưu mốc v${doc.version + 1}`);
+            const nextVer = (versions[0]?.versionNumber ?? doc.version) + 1;
+            await handleSave(`Lưu mốc v${nextVer}`);
             const { data } = await api.get(`/cvs/${doc._id}/versions`);
             setVersions(data);
           }}
@@ -466,7 +484,7 @@ export const EditorPage: React.FC = () => {
             </a>
             <button
               onClick={async () => {
-                await handleSave('Cập nhật chế độ chia sẻ');
+                await handleSave();
                 setShowShareModal(false);
               }}
               className="rounded-md bg-[#2563EB] px-4 py-1.5 font-semibold text-white hover:bg-[#1D4ED8]"

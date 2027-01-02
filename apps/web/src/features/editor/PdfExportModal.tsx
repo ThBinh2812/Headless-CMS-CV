@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { isSampleCollectionData, PAGE_DIMENSIONS } from '@cv-cms/shared';
-import { AlertTriangle, Download, FileText, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
+import { getCvFabricatedItems, PAGE_DIMENSIONS } from '@cv-cms/shared';
+import { Download, FileText, Loader2, ZoomIn, ZoomOut } from 'lucide-react';
 import { AgentProgressCard } from '../../components/AgentProgressCard';
+import { AiFabricationNotice } from '../../components/AiFabricationNotice';
 import { Modal } from '../../components/Modal';
 import { api } from '../../lib/api';
 import { LoadedCvDocument } from '../../stores/canvas.store';
@@ -52,13 +53,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     setMaskSensitive(false);
   }, [open, doc.title, doc.theme.pageSize]);
 
-  const sampleSections = useMemo(() => {
-    const names: string[] = [];
-    if (isSampleCollectionData(doc.dataStore, 'experiences')) names.push('Kinh nghiệm');
-    if (isSampleCollectionData(doc.dataStore, 'projects')) names.push('Dự án');
-    if (isSampleCollectionData(doc.dataStore, 'educations')) names.push('Học vấn');
-    return names;
-  }, [doc.dataStore]);
+  const fabricatedItems = useMemo(() => getCvFabricatedItems(doc.dataStore), [doc.dataStore]);
 
   const dims = PAGE_DIMENSIONS[pageSize];
 
@@ -160,15 +155,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
             </div>
           </div>
 
-          {sampleSections.length > 0 && (
-            <div className="flex items-center gap-2 border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-2 text-[11px] text-[#92400E]">
-              <AlertTriangle size={13} className="shrink-0 text-[#D97706]" />
-              <span>
-                Lưu ý: Các mục <strong>{sampleSections.join(', ')}</strong> vẫn đang dùng dữ liệu
-                mẫu. Bạn vẫn có thể xuất thử hoặc quay lại chỉnh sửa trước.
-              </span>
-            </div>
-          )}
+          <AiFabricationNotice items={fabricatedItems} variant="compact" />
 
           {/* Scaled Clean Static Pages */}
           <div className="studio-scroll flex-1 overflow-auto p-6">
@@ -337,7 +324,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           </div>
 
           {/* Action Footer */}
-          <div className="mt-5 space-y-2 border-t border-[#E2E8F0] pt-4">
+          <div className="mt-5 space-y-2.5 border-t border-[#E2E8F0] pt-4">
             <button
               type="button"
               disabled={exporting}

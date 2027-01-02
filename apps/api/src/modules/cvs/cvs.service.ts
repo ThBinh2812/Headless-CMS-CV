@@ -164,11 +164,15 @@ export class CvsService {
       doc.nodes = body.nodes as any;
       doc.markModified('nodes');
     }
-    doc.version += 1;
+
+    const cleanCommit = body.commitMessage?.trim();
+    if (cleanCommit) {
+      doc.version = await this.nextSnapshotVersion(doc._id);
+    }
     await doc.save();
 
-    if (body.commitMessage) {
-      await this.createVersionSnapshot(doc, body.commitMessage);
+    if (cleanCommit) {
+      await this.createVersionSnapshot(doc, cleanCommit);
     }
     return doc;
   }
@@ -200,15 +204,23 @@ export class CvsService {
     doc.dataStore = next.dataStore;
     doc.pages = next.pages as any;
     doc.nodes = next.nodes as any;
-    doc.version += 1;
+    if (next.targetJob) {
+      doc.targetJob = next.targetJob as any;
+      doc.markModified('targetJob');
+    }
+
+    const cleanCommit = commitMessage?.trim();
+    if (cleanCommit) {
+      doc.version = await this.nextSnapshotVersion(doc._id);
+    }
     doc.markModified('theme');
     doc.markModified('dataStore');
     doc.markModified('pages');
     doc.markModified('nodes');
     await doc.save();
 
-    if (commitMessage) {
-      await this.createVersionSnapshot(doc, commitMessage);
+    if (cleanCommit) {
+      await this.createVersionSnapshot(doc, cleanCommit);
     }
     return doc;
   }
@@ -231,7 +243,7 @@ export class CvsService {
       nodes: JSON.parse(JSON.stringify(source.nodes)),
       version: 1,
     });
-    await this.createVersionSnapshot(cloned, `Duplicated from "${source.title}"`);
+    await this.createVersionSnapshot(cloned, `Nhân bản từ "${source.title}"`);
     return cloned;
   }
 
@@ -240,6 +252,15 @@ export class CvsService {
     await this.versionModel.deleteMany({ cvId: doc._id });
     await this.cvModel.deleteOne({ _id: doc._id });
     return { deleted: true, id: cvId };
+  }
+
+  private async nextSnapshotVersion(cvId: Types.ObjectId): Promise<number> {
+    const latest = await this.versionModel
+      .findOne({ cvId })
+      .sort({ versionNumber: -1 })
+      .select('versionNumber')
+      .lean();
+    return (latest?.versionNumber ?? 0) + 1;
   }
 
   async createVersionSnapshot(doc: CvDoc, commitMessage: string) {
@@ -276,14 +297,14 @@ export class CvsService {
     doc.dataStore = ver.snapshot.dataStore;
     doc.pages = ver.snapshot.pages;
     doc.nodes = ver.snapshot.nodes;
-    doc.version += 1;
+    doc.version = await this.nextSnapshotVersion(doc._id);
     doc.markModified('theme');
     doc.markModified('dataStore');
     doc.markModified('pages');
     doc.markModified('nodes');
     await doc.save();
 
-    await this.createVersionSnapshot(doc, `Restored from v${ver.versionNumber}`);
+    await this.createVersionSnapshot(doc, `Khôi phục từ v${ver.versionNumber}`);
     return doc;
   }
 

@@ -45,66 +45,180 @@
   animation: agentProgressSlide 1.3s ease-in-out infinite;
 }
 
-/* Subtle AI fill & reveal animations on updated CV blocks */
-@keyframes aiFillPulse {
+/* AI live-rendering block cascade & subtle edit highlight animations */
+@keyframes aiRenderScanline {
   0% {
-    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);
-    background-color: rgba(37, 99, 235, 0.1);
+    transform: translateY(-100%);
+    opacity: 0;
   }
-  45% {
-    box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.14);
-    background-color: rgba(37, 99, 235, 0.06);
+  12% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(1150px);
+    opacity: 0;
+  }
+}
+
+@keyframes aiBlockMaterialize {
+  0% {
+    opacity: 0;
+    transform: translateY(11px) scale(0.985);
+    filter: blur(3px);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-1px) scale(1.002);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+
+@keyframes aiBlockEdgeGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+  }
+  35% {
+    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
   }
   100% {
     box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
-    background-color: transparent;
   }
 }
 
 @keyframes aiShimmerSweep {
   0% {
-    transform: translateX(-100%);
-    opacity: 0.75;
+    background-position: 140% 0;
+    opacity: 0.9;
   }
   100% {
-    transform: translateX(120%);
+    background-position: -140% 0;
     opacity: 0;
+  }
+}
+
+@keyframes aiFillPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.48);
+    background-color: rgba(37, 99, 235, 0.11);
+    transform: scale(0.992);
+  }
+  40% {
+    box-shadow: 0 0 0 5px rgba(37, 99, 235, 0.15);
+    background-color: rgba(37, 99, 235, 0.06);
+    transform: scale(1.003);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+    background-color: transparent;
+    transform: scale(1);
   }
 }
 
 @keyframes aiPageReveal {
   0% {
-    opacity: 0.45;
-    transform: translateY(6px);
+    opacity: 0.65;
+    transform: translateY(8px) scale(0.992);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
+}
+
+.ai-render-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 110px;
+  pointer-events: none;
+  z-index: 45;
+  background: linear-gradient(
+    180deg,
+    rgba(37, 99, 235, 0) 0%,
+    rgba(37, 99, 235, 0.06) 55%,
+    rgba(59, 130, 246, 0.22) 96%,
+    rgba(37, 99, 235, 0.55) 100%
+  );
+  animation: aiRenderScanline 1.25s cubic-bezier(0.25, 0.8, 0.25, 1) forwards;
+}
+
+.ai-block-render {
+  position: relative;
+  border-radius: 4px;
+  will-change: transform, opacity, filter;
+  animation:
+    aiBlockMaterialize 480ms cubic-bezier(0.22, 1, 0.36, 1) var(--ai-delay, 0ms) both,
+    aiBlockEdgeGlow 920ms ease-out var(--ai-delay, 0ms) both;
+}
+
+.ai-block-render::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgba(59, 130, 246, 0.2) 48%,
+    rgba(255, 255, 255, 0.38) 54%,
+    transparent 80%
+  );
+  background-size: 240% 100%;
+  background-repeat: no-repeat;
+  animation: aiShimmerSweep 760ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--ai-delay, 0ms) + 80ms) both;
 }
 
 .ai-node-updated {
   position: relative;
   border-radius: 4px;
-  animation: aiFillPulse 1.6s ease-out forwards;
+  animation: aiFillPulse 1.5s ease-out forwards;
 }
 
 .ai-node-updated::after {
   content: '';
   position: absolute;
   inset: 0;
+  border-radius: inherit;
   pointer-events: none;
   background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(37, 99, 235, 0.18) 50%,
-    transparent 100%
+    100deg,
+    transparent 20%,
+    rgba(37, 99, 235, 0.22) 50%,
+    transparent 80%
   );
-  animation: aiShimmerSweep 1.1s ease-out forwards;
+  background-size: 240% 100%;
+  background-repeat: no-repeat;
+  animation: aiShimmerSweep 1s ease-out forwards;
 }
 
 .ai-page-reveal {
-  animation: aiPageReveal 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: aiPageReveal 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-render-scanline {
+    display: none;
+  }
+  .ai-block-render,
+  .ai-block-render::after,
+  .ai-node-updated,
+  .ai-node-updated::after,
+  .ai-page-reveal {
+    animation: none !important;
+    filter: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
 }
 
 /* Exact A4 Print & Playwright PDF Export Rules */
@@ -122,8 +236,19 @@
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
-  .no-print {
+  .no-print,
+  .ai-render-scanline {
     display: none !important;
+  }
+  .ai-block-render,
+  .ai-block-render::after,
+  .ai-node-updated,
+  .ai-node-updated::after,
+  .ai-page-reveal {
+    animation: none !important;
+    filter: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
   .cv-print-page {
     margin: 0 !important;

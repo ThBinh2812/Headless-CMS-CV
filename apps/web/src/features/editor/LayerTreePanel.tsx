@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CanvasNode, getNodeDragPolicy, isInsideRepeater } from '@cv-cms/shared';
 import {
   ArrowDown,
@@ -6,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Database,
   Eye,
   EyeOff,
   Layers,
@@ -253,6 +255,17 @@ export const LayerTreePanel: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-1">
+          <Link
+            to="/vault"
+            target="_blank"
+            rel="noreferrer"
+            title="Mở Hồ sơ gốc (tab mới)"
+            aria-label="Mở Hồ sơ gốc"
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-[#E2E8F0] bg-white text-[#475569] transition hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
+          >
+            <Database size={13} />
+          </Link>
+
           <button
             type="button"
             onClick={() => setAddBlockOpen(!addBlockOpen)}

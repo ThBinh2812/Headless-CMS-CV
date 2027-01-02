@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BINDING_LABELS,
   CanvasNode,
   COLOR_TOKEN_META,
   COMPONENT_REGISTRY,
@@ -23,8 +22,6 @@ import {
   LayoutGrid,
   Link2,
   Palette,
-  Settings2,
-  Unlink,
   X,
 } from 'lucide-react';
 import { AutoGrowTextarea } from '../../components/AutoGrowTextarea';
@@ -56,6 +53,7 @@ export const InspectorPanel: React.FC = () => {
   const [showAdvancedBinding, setShowAdvancedBinding] = useState(false);
   const [showAdvancedProps, setShowAdvancedProps] = useState(false);
   const [showDetailedColors, setShowDetailedColors] = useState(false);
+  const committedTextEditRef = useRef(false);
 
   const {
     doc,
@@ -126,8 +124,7 @@ export const InspectorPanel: React.FC = () => {
     selectedNode &&
       (selectedNode.parentId === null ||
         selectedNode.type === 'Container' ||
-        leafProps.secondary.length > 0 ||
-        (isContentEditableNode && !isRepeaterTemplateExpr)),
+        leafProps.secondary.length > 0),
   );
 
   const renderColorTokenControl = (propKey: string, currentVal: unknown) => {
@@ -334,7 +331,17 @@ export const InspectorPanel: React.FC = () => {
               value={displayString}
               placeholder={getBindingPlaceholder(singleBoundPath, selectedNode.name)}
               minHeight={singleBoundPath === 'basics.summary' ? 84 : 46}
-              onChange={(val) => updateBoundDataValue(singleBoundPath, val, false)}
+              onFocus={() => {
+                committedTextEditRef.current = false;
+              }}
+              onBlur={() => {
+                committedTextEditRef.current = false;
+              }}
+              onChange={(val) => {
+                const record = !committedTextEditRef.current;
+                committedTextEditRef.current = true;
+                updateBoundDataValue(singleBoundPath, val, record);
+              }}
             />
           )}
 
@@ -878,53 +885,6 @@ export const InspectorPanel: React.FC = () => {
                   {leafProps.secondary.length > 0 && (
                     <div className="grid grid-cols-2 gap-2">
                       {leafProps.secondary.map((pd) => renderPropControl(pd))}
-                    </div>
-                  )}
-
-                  {isContentEditableNode && !isRepeaterTemplateExpr && (
-                    <div className="space-y-1.5 border-t border-[#F1F5F9] pt-2">
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1 text-[10px] font-semibold tracking-wider text-[#64748B] uppercase">
-                          <Settings2 size={10} /> Liên kết dữ liệu hồ sơ
-                        </span>
-                        {singleBoundPath && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const displayStr = Array.isArray(resolvedLiveValue)
-                                ? resolvedLiveValue.join(', ')
-                                : String(resolvedLiveValue ?? '');
-                              updateNodeFields(selectedNode.id, {
-                                binding: undefined,
-                                content: displayStr,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 text-[10px] text-[#64748B] hover:text-[#DC2626]"
-                          >
-                            <Unlink size={10} /> Ngắt liên kết
-                          </button>
-                        )}
-                      </div>
-                      <select
-                        value={singleBoundPath || ''}
-                        onChange={(e) => {
-                          if (!e.target.value) return;
-                          const nextExpr = `{{${e.target.value}}}`;
-                          if (selectedNode.binding !== undefined) {
-                            updateNodeFields(selectedNode.id, { binding: nextExpr });
-                          } else {
-                            updateNodeFields(selectedNode.id, { content: nextExpr });
-                          }
-                        }}
-                        className="h-7 w-full rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-2 text-[11px] text-[#0F172A]"
-                      >
-                        <option value="">— Không liên kết (văn bản tĩnh) —</option>
-                        {Object.entries(BINDING_LABELS).map(([k, label]) => (
-                          <option key={k} value={k}>
-                            {label}
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   )}
 

@@ -5,6 +5,8 @@ export interface WebPageReadResult {
   url: string;
   finalUrl: string;
   title: string;
+  extractedJobTitle?: string;
+  extractedCompany?: string;
   text: string;
   charCount: number;
   cached: boolean;
@@ -42,7 +44,7 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const MAX_WEBPAGE_CHARS = 5500;
+const MAX_WEBPAGE_CHARS = 2600;
 const MAX_README_CHARS = 2200;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
@@ -188,11 +190,12 @@ export class PlaywrightReaderService implements OnModuleDestroy {
 
       const extracted = await page.evaluate(() => {
         const title = document.title || '';
+        const h1Text = (document.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
 
-        // Remove non-content noise before extracting text
         const clone = document.body ? (document.body.cloneNode(true) as HTMLElement) : null;
-        if (!clone) return { title, text: '' };
+        if (!clone) return { title, h1Text, text: '' };
 
+        // Remove headers, navbars, forms, sidebars, related-job lists and ads
         const noiseSelectors = [
           'script',
           'style',
@@ -200,27 +203,81 @@ export class PlaywrightReaderService implements OnModuleDestroy {
           'svg',
           'iframe',
           'nav',
+          'header',
           'footer',
           'aside',
+          'form',
+          'button',
+          'select',
+          'input',
           '[role="navigation"]',
           '[role="banner"]',
           '[role="contentinfo"]',
           '[aria-hidden="true"]',
+          '.header',
+          '.navbar',
+          '.nav',
+          '.menu',
+          '.sidebar',
+          '.breadcrumb',
+          '.breadcrumbs',
+          '.footer',
+          '.cookie',
+          '.modal',
+          '.ads',
+          '.banner',
+          '[class*="related-job"]',
+          '[class*="similar-job"]',
+          '[class*="other-job"]',
+          '[class*="suggest-job"]',
+          '[class*="job-related"]',
+          '[id*="header"]',
+          '[id*="footer"]',
+          '[id*="sidebar"]',
+          '[id*="menu"]',
         ];
         clone.querySelectorAll(noiseSelectors.join(',')).forEach((el) => el.remove());
 
+        // Prefer the smallest container that explicitly holds JD headings (Mô tả / Yêu cầu / Job Description)
+        const jdMarkers = [
+          'mô tả công việc',
+          'yêu cầu công việc',
+          'yêu cầu ứng viên',
+          'quyền lợi',
+          'job description',
+          'requirements',
+          'responsibilities',
+        ];
+        const candidates = Array.from(
+          clone.querySelectorAll('main, article, [role="main"], section, div'),
+        );
+        let bestRoot: Element | null = null;
+        let bestLen = Infinity;
+        for (const el of candidates) {
+          const txt = (el.textContent || '').trim();
+          const len = txt.length;
+          if (len < 220 || len > 25000) continue;
+          const lower = txt.toLowerCase();
+          const hits = jdMarkers.filter((m) => lower.includes(m)).length;
+          if (hits >= 2 && len < bestLen) {
+            bestRoot = el;
+            bestLen = len;
+          }
+        }
+
         const mainRoot =
+          bestRoot ||
           clone.querySelector('main') ||
           clone.querySelector('article') ||
           clone.querySelector('[role="main"]') ||
           clone;
 
         const rawText = (mainRoot as HTMLElement).innerText || mainRoot.textContent || '';
-        return { title, text: rawText };
+        return { title, h1Text, text: rawText };
       });
 
-      const cleanedText = this.normalizeCleanText(extracted.text).slice(0, MAX_WEBPAGE_CHARS);
-      const lowerSample = `${extracted.title} ${cleanedText.slice(0, 500)}`.toLowerCase();
+      const rawNormalized = this.normalizeCleanText(extracted.text);
+      const lowerSample = `${extracted.title} ${rawNormalized.slice(0, 500)}`.toLowerCase();
 
       const looksBlocked =
         status === 403 ||
@@ -237,16 +294,25 @@ export class PlaywrightReaderService implements OnModuleDestroy {
         );
       }
 
+      const cleanedText = this.cleanJobPostingText(rawNormalized).slice(0, MAX_WEBPAGE_CHARS);
+
       if (cleanedText.length < 60) {
         throw new BadRequestException(
           'Không trích xuất được đủ nội dung văn bản từ đường dẫn này (có thể trang yêu cầu đăng nhập). Vui lòng dán trực tiếp nội dung JD.',
         );
       }
 
+      const { extractedJobTitle, extractedCompany } = this.extractJobTitleAndCompany(
+        extracted.title,
+        extracted.h1Text,
+      );
+
       const result: WebPageReadResult = {
         url: cacheKey,
         finalUrl,
         title: extracted.title.trim(),
+        extractedJobTitle,
+        extractedCompany,
         text: cleanedText,
         charCount: cleanedText.length,
         cached: false,
@@ -583,6 +649,121 @@ export class PlaywrightReaderService implements OnModuleDestroy {
       return artifacts.length > 0 ? `Maven artifacts: ${artifacts.join(', ')}` : raw.slice(0, 800);
     }
     return this.normalizeCleanText(raw).slice(0, 800);
+  }
+
+  private extractJobTitleAndCompany(
+    docTitle: string,
+    h1Text: string,
+  ): { extractedJobTitle?: string; extractedCompany?: string } {
+    const cleanTitleRaw = (docTitle || '').split('|')[0].trim();
+    const parts = cleanTitleRaw
+      .split(/\s+[-–—]\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const stripJobPrefix = (s: string) =>
+      s
+        .replace(/^(tuyển\s+dụng|việc\s+làm|tuyển\s+gấp|tuyển)\s+/i, '')
+        .trim();
+
+    let jobTitle = stripJobPrefix(parts[0] || h1Text || cleanTitleRaw);
+    if (h1Text && h1Text.length >= 4 && h1Text.length <= 90 && !/tìm việc/i.test(h1Text)) {
+      const h1Clean = stripJobPrefix(h1Text);
+      if (h1Clean.length >= 4) jobTitle = h1Clean;
+    }
+
+    let company: string | undefined;
+    if (parts.length >= 2) {
+      const candidate = parts[1];
+      const isSiteName = /(topcv|vietnamworks|careerlink|careerviet|vieclam|itviec|glints|linkedin)/i.test(
+        candidate,
+      );
+      if (!isSiteName && candidate.length >= 3) {
+        company = candidate.slice(0, 90);
+      }
+    }
+
+    return {
+      extractedJobTitle: jobTitle ? jobTitle.slice(0, 80) : undefined,
+      extractedCompany: company,
+    };
+  }
+
+  /**
+   * Strips typical job-board UI chrome (menu lines, CTA buttons, "Related Jobs" footers)
+   * so only the concise core Job Description remains.
+   */
+  private cleanJobPostingText(text: string): string {
+    const noiseLineExact = new Set([
+      'tìm việc',
+      'tìm việc làm',
+      'đăng nhập',
+      'đăng ký',
+      'ứng tuyển',
+      'ứng tuyển ngay',
+      'nộp hồ sơ',
+      'nộp hồ sơ ngay',
+      'lưu tin',
+      'bỏ lưu',
+      'lưu việc làm',
+      'chia sẻ',
+      'báo cáo tin',
+      'trang chủ',
+      'nhà tuyển dụng',
+      'người tìm việc',
+      'tạo cv',
+      'xem thêm',
+      'thu gọn',
+      'theo dõi',
+      'apply now',
+      'save job',
+      'share',
+      'sign in',
+      'log in',
+    ]);
+
+    const cutoffPatterns = [
+      /^việc làm liên quan/i,
+      /^việc làm tương tự/i,
+      /^việc làm cùng công ty/i,
+      /^công việc tương tự/i,
+      /^có thể bạn quan tâm/i,
+      /^gợi ý việc làm/i,
+      /^similar jobs/i,
+      /^related jobs/i,
+      /^more jobs from/i,
+      /^đăng ký nhận bản tin/i,
+      /^tải ứng dụng/i,
+    ];
+
+    const rawLines = text
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const filtered: string[] = [];
+    for (const line of rawLines) {
+      const lower = line.toLowerCase();
+      if (cutoffPatterns.some((re) => re.test(lower))) {
+        if (filtered.length >= 6) break;
+      }
+      if (noiseLineExact.has(lower)) continue;
+      if (line.length <= 2 && !/^\d+$/.test(line)) continue;
+      // Skip duplicate adjacent lines
+      if (filtered[filtered.length - 1] === line) continue;
+      filtered.push(line);
+    }
+
+    // If a clear JD section header appears after lots of top chrome, trim excessive preamble
+    const firstJdIdx = filtered.findIndex((l) =>
+      /^(mô tả công việc|yêu cầu công việc|yêu cầu ứng viên|chi tiết công việc|job description|responsibilities)/i.test(
+        l,
+      ),
+    );
+    const trimmedLines =
+      firstJdIdx > 8 ? filtered.slice(Math.max(0, firstJdIdx - 5)) : filtered;
+
+    return trimmedLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   }
 
   private normalizeCleanText(raw: string): string {

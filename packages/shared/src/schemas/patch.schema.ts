@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { BlockPresetId, instantiateBlockPreset } from '../templates/block-presets';
 import { BUILT_IN_TEMPLATES } from '../templates/built-in-templates';
-import { CanvasNode, CanvasNodeSchema, CanvasPageSchema, CvDocumentState } from './canvas.schema';
+import {
+  CanvasNode,
+  CanvasNodeSchema,
+  CanvasPageSchema,
+  CvDocumentState,
+  TargetJobSchema,
+} from './canvas.schema';
 
 export const BlockPresetIdSchema = z.enum([
   'cols-50-50',
@@ -92,6 +98,10 @@ export const PatchOperationSchema = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('update_theme'),
     tokens: z.record(z.any()),
+  }),
+  z.object({
+    op: z.literal('update_target_job'),
+    targetJob: TargetJobSchema.partial(),
   }),
   z.object({
     op: z.literal('add_page'),
@@ -413,6 +423,22 @@ export function applyPatchOperations(
         if (tokens.spacing) {
           next.theme.tokens.spacing = { ...next.theme.tokens.spacing, ...tokens.spacing };
         }
+        break;
+      }
+
+      case 'update_target_job': {
+        const prev = (next.targetJob || {}) as Record<string, any>;
+        next.targetJob = {
+          title: operation.targetJob.title ?? prev.title ?? '',
+          company: operation.targetJob.company ?? prev.company ?? '',
+          rawJd: operation.targetJob.rawJd ?? prev.rawJd ?? '',
+          extractedKeywords:
+            operation.targetJob.extractedKeywords ?? prev.extractedKeywords ?? [],
+          matchedKeywords: operation.targetJob.matchedKeywords ?? prev.matchedKeywords ?? [],
+          missingKeywords: operation.targetJob.missingKeywords ?? prev.missingKeywords ?? [],
+          atsScore: operation.targetJob.atsScore ?? prev.atsScore,
+          notes: operation.targetJob.notes ?? prev.notes,
+        };
         break;
       }
 
